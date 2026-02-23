@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Women Safety EPS - Route Safety Analyzer</title>
+    <meta name="description"
+        content="AI-powered women's safety route analyzer using edge protection system for proactive safety monitoring.">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap"
+        rel="stylesheet">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <link rel="stylesheet" href="styles.css?v=3">
+</head>
+
+<body>
+    <!-- Header -->
+    <header id="appHeader">
+        <div class="header-left">
+            <div class="logo-icon">🛡️</div>
+            <div class="header-text">
+                <h1>Women Safety EPS</h1>
+                <span class="subtitle">AI-Powered Route Safety Analyzer</span>
+            </div>
+        </div>
+        <div class="header-right">
+            <div id="connectionStatus" class="status-badge online">
+                <span class="status-dot"></span>
+                <span class="status-text">Online</span>
+            </div>
+        </div>
+    </header>
+
+    <!-- Main Content -->
+    <main>
+        <!-- Map Container -->
+        <div id="map"></div>
+
+        <!-- Search Panel -->
+        <div id="searchPanel" class="glass-panel">
+            <div class="search-header">
+                <span class="search-icon">🗺️</span>
+                <span>Plan Your Safe Route</span>
+            </div>
+            <div class="search-inputs">
+                <div class="input-wrapper">
+                    <div class="input-group">
+                        <div class="input-icon origin-dot"></div>
+                        <input type="text" id="originInput" placeholder="Enter starting point..." autocomplete="off">
+                        <button class="input-clear hidden" id="originClear">✕</button>
+                    </div>
+                    <div id="originDropdown" class="autocomplete-dropdown hidden"></div>
+                </div>
+                <div class="input-connector">
+                    <div class="connector-line"></div>
+                </div>
+                <div class="input-wrapper">
+                    <div class="input-group">
+                        <div class="input-icon destination-dot"></div>
+                        <input type="text" id="destinationInput" placeholder="Enter destination..." autocomplete="off">
+                        <button class="input-clear hidden" id="destClear">✕</button>
+                    </div>
+                    <div id="destinationDropdown" class="autocomplete-dropdown hidden"></div>
+                </div>
+            </div>
+            <button id="btnGetRoute" class="btn-primary">
+                <span class="btn-icon">🔍</span>
+                <span>Find Route</span>
+            </button>
+        </div>
+
+        <!-- Control Panel -->
+        <div id="controlPanel" class="glass-panel hidden">
+            <div class="route-info">
+                <div class="route-stat">
+                    <span class="stat-label">Distance</span>
+                    <span id="routeDistance" class="stat-value">--</span>
+                </div>
+                <div class="route-stat">
+                    <span class="stat-label">Duration</span>
+                    <span id="routeDuration" class="stat-value">--</span>
+                </div>
+                <div class="route-stat">
+                    <span class="stat-label">Segments</span>
+                    <span id="routeSegments" class="stat-value">--</span>
+                </div>
+            </div>
+            <div class="control-buttons">
+                <button id="btnAnalyze" class="btn-accent">
+                    <span class="btn-icon">🧠</span>
+                    <span>Analyze Safety</span>
+                </button>
+                <button id="btnStartJourney" class="btn-success hidden">
+                    <span class="btn-icon">▶️</span>
+                    <span>Start Journey</span>
+                </button>
+                <button id="btnStopJourney" class="btn-danger hidden">
+                    <span class="btn-icon">⏹️</span>
+                    <span>Stop</span>
+                </button>
+                <button id="btnClearRoute" class="btn-outline">
+                    <span class="btn-icon">✕</span>
+                    <span>Clear</span>
+                </button>
+            </div>
+        </div>
+
+        <!-- Analysis Progress -->
+        <div id="analysisProgress" class="glass-panel hidden">
+            <div class="progress-header">
+                <span class="spinner"></span>
+                <span id="progressText">Analyzing route safety...</span>
+            </div>
+            <div class="progress-bar-container">
+                <div id="progressBar" class="progress-bar"></div>
+            </div>
+            <div id="progressDetails" class="progress-details"></div>
+        </div>
+
+        <!-- Safety Results Panel -->
+        <div id="resultsPanel" class="glass-panel hidden">
+            <div class="results-header">
+                <h3>🛡️ Safety Analysis Results</h3>
+                <button id="btnCloseResults" class="btn-close">✕</button>
+            </div>
+            <div id="overallSafety" class="overall-safety"></div>
+            <div id="segmentList" class="segment-list"></div>
+        </div>
+
+        <!-- Safety Alert Toast -->
+        <div id="alertToast" class="alert-toast hidden">
+            <div class="alert-icon"></div>
+            <div class="alert-content">
+                <div id="alertTitle" class="alert-title"></div>
+                <div id="alertMessage" class="alert-message"></div>
+            </div>
+            <button id="btnDismissAlert" class="btn-dismiss">✕</button>
+        </div>
+
+        <!-- Journey Tracker -->
+        <div id="journeyTracker" class="glass-panel hidden">
+            <div class="journey-header">
+                <span class="pulse-dot"></span>
+                <span>Journey Active</span>
+            </div>
+            <div class="journey-info">
+                <div class="journey-stat">
+                    <span class="stat-label">Current Segment</span>
+                    <span id="currentSegment" class="stat-value">1 / --</span>
+                </div>
+                <div class="journey-stat">
+                    <span class="stat-label">Status</span>
+                    <span id="currentSafety" class="stat-value safety-badge">--</span>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="app.js?v=3"></script>
+</body>
+
+</html>

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Women Safety EPS</string>
+    <string name="google_maps_key">AIzaSyBBN0a4oRVFDa3HuE4cYtxmHsi_3-vijMM</string>
+    
+    <!-- Journey -->
+    <string name="journey_active">Journey Active</string>
+    <string name="journey_inactive">No active journey</string>
+    <string name="journey_segment">Segment %1$d of %2$d</string>
+    
+    <!-- Safety Status -->
+    <string name="safety_safe">Safe</string>
+    <string name="safety_caution">Caution</string>
+    <string name="safety_unsafe">Unsafe</string>
+    <string name="safety_unknown">Unknown</string>
+    
+    <!-- Alerts -->
+    <string name="alert_unsafe_segment">⚠️ Entering unsafe area</string>
+    <string name="alert_caution_segment">⚡ Exercise caution</string>
+    <string name="alert_offline_mode">Offline mode - Using cached data</string>
+    
+    <!-- Permissions -->
+    <string name="permission_location_rationale">Location permission is required for safety monitoring</string>
+    
+    <!-- Actions -->
+    <string name="action_analyze">Analyze Route</string>
+    <string name="action_start_journey">Start Journey</string>
+    <string name="action_stop_journey">Stop Journey</string>
+</resources>
