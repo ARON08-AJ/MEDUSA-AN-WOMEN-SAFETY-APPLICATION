@@ -61,6 +61,8 @@ class SafetyHandler(SimpleHTTPRequestHandler):
             self._handle_places()
         elif self.path.startswith('/api/geocode'):
             self._handle_geocode()
+        elif self.path.startswith('/api/reverse-geocode'):
+            self._handle_reverse_geocode()
         else:
             super().do_GET()
 
@@ -118,10 +120,12 @@ class SafetyHandler(SimpleHTTPRequestHandler):
             self._send_error_response(500, str(e))
 
     # ==============================
-    # DUCKDUCKGO WEB SEARCH PROXY
+    # WEB SEARCH PROXY (Multi-Source, Cached)
     # ==============================
+    _search_cache = {}  # Server-side cache: query → results
+
     def _handle_search(self):
-        """Search DuckDuckGo and return structured results."""
+        """Search multiple sources with server-side caching."""
         try:
             parsed = urllib.parse.urlparse(self.path)
             params = urllib.parse.parse_qs(parsed.query)
@@ -131,57 +135,138 @@ class SafetyHandler(SimpleHTTPRequestHandler):
                 self._send_json(400, {"error": "Missing 'q' parameter"})
                 return
 
-            results = self._search_duckduckgo(query)
-            self._send_json(200, {"query": query, "results": results})
+            # Check server-side cache first
+            if query in SafetyHandler._search_cache:
+                cached = SafetyHandler._search_cache[query]
+                print(f"  ⚡ CACHE HIT: {len(cached)} results for: {query[:50]}...")
+                self._send_json(200, {"query": query, "results": cached})
+                return
+
+            all_results = []
+
+            # Source 1: DuckDuckGo Lite (simpler HTML, more reliable scraping)
+            try:
+                ddg_results = self._search_ddg_lite(query)
+                all_results.extend(ddg_results)
+                print(f"    🔎 DDG Lite: {len(ddg_results)} results")
+            except Exception as e:
+                print(f"  ⚠️  DDG Lite error: {e}")
+
+            # Source 2: Google News RSS Feed
+            try:
+                news_results = self._search_google_news_rss(query)
+                all_results.extend(news_results)
+                print(f"    📰 Google News: {len(news_results)} results")
+            except Exception as e:
+                print(f"  ⚠️  Google News RSS error: {e}")
+
+            # Source 3: Wikipedia
+            try:
+                wiki_results = self._search_wikipedia(query)
+                all_results.extend(wiki_results)
+                print(f"    📖 Wikipedia: {len(wiki_results)} results")
+            except Exception as e:
+                print(f"  ⚠️  Wikipedia error: {e}")
+
+            # Deduplicate by URL
+            seen = set()
+            unique = []
+            for r in all_results:
+                if r['url'] not in seen:
+                    seen.add(r['url'])
+                    unique.append(r)
+
+            print(f"  📊 Search returned {len(unique)} unique results for: {query[:60]}...")
+            SafetyHandler._search_cache[query] = unique  # Cache for future requests
+            self._send_json(200, {"query": query, "results": unique})
 
         except Exception as e:
             self._send_json(500, {"error": str(e)})
 
-    def _search_duckduckgo(self, query):
-        """Scrape DuckDuckGo HTML for search results."""
+    def _search_ddg_lite(self, query):
+        """Scrape DuckDuckGo Lite (lite.duckduckgo.com) for web links."""
         results = []
         try:
             data = urllib.parse.urlencode({'q': query}).encode('utf-8')
-            req = urllib.request.Request(DDG_URL, data=data, method='POST')
+            req = urllib.request.Request('https://lite.duckduckgo.com/lite/', data=data, method='POST')
             req.add_header('User-Agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36')
             req.add_header('Content-Type', 'application/x-www-form-urlencoded')
 
             with urllib.request.urlopen(req, timeout=15, context=ssl_ctx) as resp:
                 html = resp.read().decode('utf-8', errors='replace')
 
-            # Parse results from HTML using regex (no BeautifulSoup dependency)
-            # DuckDuckGo HTML results are in <a class="result__a"> tags
-            result_blocks = re.findall(
-                r'<a[^>]*class="result__a"[^>]*href="([^"]*)"[^>]*>(.*?)</a>.*?'
-                r'<a[^>]*class="result__snippet"[^>]*>(.*?)</a>',
+            # DDG Lite uses SINGLE quotes: class='result-link'
+            links = re.findall(
+                r'<a\s+rel=["\']nofollow["\']\s+href=["\']([^"\']+)["\']\s+class=["\']result-link["\']>(.*?)</a>',
+                html, re.DOTALL
+            )
+            
+            # Snippets: <td class='result-snippet'>...</td>
+            snippets = re.findall(
+                r'<td\s+class=["\']result-snippet["\']>(.*?)</td>',
                 html, re.DOTALL
             )
 
-            for href, title, snippet in result_blocks[:10]:
+            for i, (href, title) in enumerate(links[:10]):
                 clean_title = re.sub(r'<[^>]+>', '', title).strip()
-                clean_snippet = re.sub(r'<[^>]+>', '', snippet).strip()
-                # Decode DDG redirect URL
-                if '/l/?uddg=' in href:
-                    actual_url = urllib.parse.unquote(href.split('uddg=')[1].split('&')[0])
-                else:
-                    actual_url = href
-
-                if clean_title and clean_snippet:
+                clean_snippet = re.sub(r'<[^>]+>', '', snippets[i]).strip() if i < len(snippets) else ''
+                
+                if clean_title:
                     results.append({
                         "title": clean_title,
-                        "url": actual_url,
-                        "snippet": clean_snippet[:500]
+                        "url": href,
+                        "snippet": clean_snippet[:500],
+                        "source": "DuckDuckGo"
                     })
-
         except Exception as e:
-            print(f"  ⚠️  DuckDuckGo search error: {e}")
+            print(f"  ⚠️  DDG Lite scraping error: {e}")
 
-        # Also search Wikipedia
+        return results
+
+    def _search_google_news_rss(self, query):
+        """Fetch Google News RSS feed for real news articles with links."""
+        results = []
         try:
-            wiki_results = self._search_wikipedia(query)
-            results.extend(wiki_results)
+            rss_url = f"https://news.google.com/rss/search?q={urllib.parse.quote(query)}&hl=en-IN&gl=IN&ceid=IN:en"
+            req = urllib.request.Request(rss_url)
+            req.add_header('User-Agent', 'WomenSafetyEPS/1.0')
+
+            with urllib.request.urlopen(req, timeout=10, context=ssl_ctx) as resp:
+                xml_data = resp.read().decode('utf-8', errors='replace')
+
+            # Parse RSS XML with regex (no lxml dependency)
+            items = re.findall(r'<item>(.*?)</item>', xml_data, re.DOTALL)
+            for item_xml in items[:8]:
+                title_match = re.search(r'<title>(.*?)</title>', item_xml, re.DOTALL)
+                link_match = re.search(r'<link/?\s*>(.*?)<', item_xml, re.DOTALL)
+                if not link_match:
+                    link_match = re.search(r'<link>(.*?)</link>', item_xml, re.DOTALL)
+                desc_match = re.search(r'<description>(.*?)</description>', item_xml, re.DOTALL)
+                source_match = re.search(r'<source[^>]*>(.*?)</source>', item_xml, re.DOTALL)
+                pub_match = re.search(r'<pubDate>(.*?)</pubDate>', item_xml, re.DOTALL)
+
+                if title_match and link_match:
+                    title = re.sub(r'<!\[CDATA\[(.*?)\]\]>', r'\1', title_match.group(1)).strip()
+                    title = re.sub(r'<[^>]+>', '', title).strip()
+                    link = link_match.group(1).strip()
+                    
+                    # Clean description
+                    desc = ''
+                    if desc_match:
+                        desc = re.sub(r'<!\[CDATA\[(.*?)\]\]>', r'\1', desc_match.group(1))
+                        desc = re.sub(r'<[^>]+>', '', desc).strip()[:500]
+                    
+                    source_name = source_match.group(1).strip() if source_match else 'Google News'
+                    pub_date = pub_match.group(1).strip() if pub_match else ''
+
+                    results.append({
+                        "title": f"[{source_name}] {title}",
+                        "url": link,
+                        "snippet": f"{desc} ({pub_date})" if pub_date else desc,
+                        "source": source_name
+                    })
         except Exception as e:
-            print(f"  ⚠️  Wikipedia search error: {e}")
+            print(f"  ⚠️  Google News RSS error: {e}")
 
         return results
 
@@ -201,67 +286,14 @@ class SafetyHandler(SimpleHTTPRequestHandler):
                 results.append({
                     "title": f"[Wikipedia] {item['title']}",
                     "url": f"https://en.wikipedia.org/wiki/{item['title'].replace(' ', '_')}",
-                    "snippet": snippet[:500]
+                    "snippet": snippet[:500],
+                    "source": "Wikipedia"
                 })
         return results
 
     # ==============================
     # OVERPASS POI PROXY (Root Analysis)
     # ==============================
-    def _handle_places(self):
-        """Fetch POIs (Bars, Police, etc.) near coordinates using Overpass API."""
-        query_params = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-        lat = query_params.get('lat', [''])[0]
-        lng = query_params.get('lng', [''])[0]
-        
-        if not lat or not lng:
-            self._send_json(400, {"error": "Missing coordinates"})
-            return
-
-        # Query for risk multipliers (bars/pubs/alcohol) and safety (police/hospital) within 1000m
-        overpass_query = f"""
-        [out:json][timeout:15];
-        (
-          node["amenity"="bar"](around:1000,{lat},{lng});
-          node["amenity"="pub"](around:1000,{lat},{lng});
-          node["shop"="alcohol"](around:1000,{lat},{lng});
-          node["amenity"="police"](around:2000,{lat},{lng});
-          node["amenity"="hospital"](around:2000,{lat},{lng});
-        );
-        out count;
-        """
-        
-        try:
-            req = urllib.request.Request(
-                "https://overpass-api.de/api/interpreter",
-                data=overpass_query.encode('utf-8'),
-                method='POST'
-            )
-            req.add_header('User-Agent', 'WomenSafetyEPS/1.0')
-            
-            with urllib.request.urlopen(req, timeout=15, context=ssl_ctx) as resp:
-                data = json.loads(resp.read().decode('utf-8'))
-                
-            # Overpass returns counts in 'elements' array with tags
-            counts = {
-                "bars": 0,
-                "alcohol_shops": 0,
-                "police": 0,
-                "hospital": 0
-            }
-            
-            # The 'out count' format returns summary tags
-            if 'elements' in data and len(data['elements']) > 0:
-                tags = data['elements'][0].get('tags', {})
-                counts["bars"] = int(tags.get('nodes', 0)) # Approximation, Overpass out:count merges them. We will do a full fetch to be precise.
-                
-            # Better approach: Fetch nodes and count manually in Python for accuracy
-        except Exception as e:
-            print(f"  ⚠️  Overpass API error: {e}")
-            self._send_json(500, {"error": str(e)})
-            return
-
-    # Let's rewrite the Overpass to fetch actual nodes so we can categorize them accurately
     def _handle_places(self):
         """Fetch POIs (Bars, Police, etc.) near coordinates using Overpass API."""
         query_params = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
@@ -358,6 +390,39 @@ class SafetyHandler(SimpleHTTPRequestHandler):
             self._send_json(500, {"error": str(e)})
 
     # ==============================
+    # NOMINATIM REVERSE GEOCODING PROXY
+    # ==============================
+    def _handle_reverse_geocode(self):
+        """Reverse geocode lat/lng to get actual road/area name."""
+        query_params = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        lat = query_params.get('lat', [''])[0]
+        lng = query_params.get('lng', [''])[0]
+        
+        if not lat or not lng:
+            self._send_json(400, {"error": "Missing coordinates"})
+            return
+
+        url = f"https://nominatim.openstreetmap.org/reverse?format=json&lat={lat}&lon={lng}&zoom=16&addressdetails=1"
+        try:
+            req = urllib.request.Request(url)
+            req.add_header('User-Agent', 'WomenSafetyEPS/1.0')
+            with urllib.request.urlopen(req, timeout=10, context=ssl_ctx) as resp:
+                data = json.loads(resp.read().decode('utf-8'))
+                
+            address = data.get('address', {})
+            result = {
+                "road": address.get('road', address.get('pedestrian', '')),
+                "suburb": address.get('suburb', address.get('neighbourhood', '')),
+                "city": address.get('city', address.get('town', address.get('state_district', ''))),
+                "state": address.get('state', ''),
+                "display_name": data.get('display_name', '')
+            }
+            self._send_json(200, result)
+        except Exception as e:
+            print(f"  ⚠️  Reverse geocode error: {e}")
+            self._send_json(200, {"road": "", "suburb": "", "city": "", "state": "", "display_name": ""})
+
+    # ==============================
     # DEEPSEEK AI ANALYSIS PROXY
     # ==============================
     def _handle_analyze(self):
@@ -377,37 +442,41 @@ class SafetyHandler(SimpleHTTPRequestHandler):
                 context_parts.append(f"Source {idx}:\nTitle: {item.get('title', '')}\nContent: {item.get('snippet', '')[:400]}")
             context = "\n---\n".join(context_parts) if context_parts else "No web data available."
 
-            # Build POI context
-            poi_context = f"""
-Points of Interest (within 1km radius):
-- Bars & Pubs: {poi_data.get('bars_and_pubs', 0)}
-- Liquor/Alcohol Shops: {poi_data.get('alcohol_shops', 0)}
-- Police Stations: {poi_data.get('police_stations', 0)}
-- Hospitals/Clinics: {poi_data.get('hospitals', 0)}
-            """
+            # Build DeepSeek prompt — human-like reasoning, no rigid rules
+            bars_count = poi_data.get('bars_and_pubs', 0)
+            alcohol_count = poi_data.get('alcohol_shops', 0)
+            police_count = poi_data.get('police_stations', 0)
+            hospitals_count = poi_data.get('hospitals', 0)
+            sources_count = len(web_data)
 
-            # Build DeepSeek prompt
-            prompt = f"""You are a highly analytical safety AI for a women's safety route planning app. Analyze the root safety level of this specific road segment.
+            prompt = f"""Imagine you are a local woman who has lived in India for 30 years. You are walking alone through this road at 10 PM at night. Think about how you would genuinely FEEL walking through this area. Consider everything below and reason like a real person — not a machine.
 
-Road Name: {road_name}
+ROAD: {road_name}
 
-{poi_context}
+WHAT'S AROUND YOU (within 1km):
+- {bars_count} bars and pubs
+- {alcohol_count} liquor/wine shops
+- {police_count} police stations
+- {hospitals_count} hospitals or clinics
 
-Historical Incidents & News Data:
+WHAT THE NEWS SAYS ({sources_count} articles found):
 {context}
 
-Your task is to weigh the Points of Interest (risk multipliers like bars vs safety multipliers like police) AGAINST the historical incident data.
-If there are many bars/liquor shops and past reports of harassment/molestation, mark as UNSAFE.
-If it is a commercial area with mixed POIs but no specific incidents targeting women, mark as CAUTION.
-If there are police stations and no negative news, mark as SAFE.
+Now think through this naturally:
+- If there are many bars and liquor shops around, drunk people will be on the streets at night. Would you feel safe?
+- If there's no police station nearby, who would you call if something happened?
+- What do the news articles tell you about this area? Have incidents happened here?
+- Does the overall atmosphere of this road feel safe, risky, or dangerous for a woman alone?
 
-Classify as:
-- SAFE: No significant concerns, presence of police/hospitals, positive environment
-- CAUTION: Potential risk multipliers (bars) or minor concerns, exercise vigilance
-- UNSAFE: High risk multipliers, historical crime data targeting women
+Based on your genuine human judgment, classify this as:
+- SAFE: You would walk here comfortably without worry
+- CAUTION: You would be alert and vigilant, maybe keep someone on call
+- UNSAFE: You would avoid walking here alone at night
 
-Respond ONLY with this exact JSON format, nothing else (no markdown, no <think> blocks):
-{{"safety_status": "SAFE|CAUTION|UNSAFE", "confidence": 0.0-1.0, "summary": "1 sentence combining POI counts and news context", "explanation": "2-3 sentence detailed analysis of why these specific POIs and news results make it safe/unsafe", "keywords": ["keyword1"], "crime_types": ["type1"] }}"""
+In your explanation, you MUST reference specific news articles by their source name (like "Deccan Herald reported..." or "According to Times of India..."). Talk about what those articles say and why it matters.
+
+Respond ONLY with this JSON (no markdown, no extra text):
+{{"safety_status": "SAFE|CAUTION|UNSAFE", "confidence": 0.0-1.0, "summary": "One natural sentence about this road's safety", "explanation": "2-3 sentences reasoning like a real person, citing specific news sources", "keywords": ["keyword1"], "crime_types": ["type1"]}};"""
 
             # Call DeepSeek via NVIDIA
             deepseek_body = json.dumps({

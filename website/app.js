@@ -11,6 +11,7 @@ const CONFIG = {
     DEFAULT_ZOOM: 13,
     SEGMENT_CHUNK_SIZE: 10,
     AUTOCOMPLETE_DELAY: 350, // ms debounce
+    PARALLEL_BATCH_SIZE: 10,  // Process 3 segments concurrently
 };
 
 // ============ STATE ============
@@ -429,7 +430,102 @@ function createSegments(coordinates) {
     }
 }
 
-// ============ SAFETY ANALYSIS (Full Pipeline) ============
+// ============ SAFETY ANALYSIS (Hyper-Parallel Pipeline) ============
+
+// Global search cache — same query across segments won't hit the API twice
+const _searchCache = new Map();
+
+async function cachedSearch(query) {
+    if (_searchCache.has(query)) return _searchCache.get(query);
+    try {
+        const res = await fetch(`${CONFIG.API_BASE}/search?q=${encodeURIComponent(query)}`);
+        if (res.ok) {
+            const data = await res.json();
+            const results = data.results || [];
+            _searchCache.set(query, results);
+            return results;
+        }
+    } catch { }
+    _searchCache.set(query, []);
+    return [];
+}
+
+/** Analyze a single segment — optimized for speed */
+async function analyzeOneSegment(seg, index, progressCallback) {
+    const midPointIdx = Math.floor(seg.coordinates.length / 2);
+    const midLat = seg.coordinates[midPointIdx][0];
+    const midLng = seg.coordinates[midPointIdx][1];
+
+    // Step 1: Reverse geocode + POI scan — fully parallel
+    let geoData = { road: '', suburb: '', city: '', state: '' };
+    let poiData = { bars_and_pubs: 0, alcohol_shops: 0, police_stations: 0, hospitals: 0 };
+
+    try {
+        const [geoRes, poiRes] = await Promise.all([
+            fetch(`${CONFIG.API_BASE}/reverse-geocode?lat=${midLat}&lng=${midLng}`).catch(() => null),
+            fetch(`${CONFIG.API_BASE}/places?lat=${midLat}&lng=${midLng}`).catch(() => null)
+        ]);
+        if (geoRes && geoRes.ok) { try { geoData = await geoRes.json(); } catch { } }
+        if (poiRes && poiRes.ok) { try { poiData = await poiRes.json(); } catch { } }
+    } catch { }
+
+    // Step 2: Build ONE smart search query (not 3) using the best locality name
+    const road = geoData.road || '';
+    const suburb = geoData.suburb || '';
+    const city = geoData.city || '';
+    const locationLabel = [road, suburb, city].filter(Boolean).join(', ');
+
+    // Pick the single most useful query — prioritize suburb+city (most relevant for crime news)
+    let searchQuery;
+    if (suburb && city) searchQuery = `${suburb} ${city} women safety crime news`;
+    else if (city) searchQuery = `${city} women safety crime harassment news`;
+    else searchQuery = `${seg.road_name} safety crime news India`;
+
+    // Step 3: Cached search — if another segment already searched the same suburb, reuse it instantly
+    const webData = await cachedSearch(searchQuery);
+    progressCallback('search_done');
+
+    // Step 4: AI analysis
+    let decision;
+    const actualRoadName = locationLabel || seg.road_name;
+    try {
+        const analyzeRes = await fetch(`${CONFIG.API_BASE}/analyze`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                segment_id: seg.segment_id,
+                road_name: actualRoadName,
+                web_data: webData,
+                poi_data: poiData
+            }),
+        });
+
+        if (analyzeRes.ok) {
+            decision = await analyzeRes.json();
+        } else {
+            throw new Error(`AI returned ${analyzeRes.status}`);
+        }
+    } catch (e) {
+        console.warn(`AI analysis failed for segment ${index + 1}:`, e);
+        decision = {
+            segment_id: seg.segment_id,
+            safety_status: 'UNKNOWN',
+            confidence: 0.0,
+            summary: 'Analysis unavailable',
+            explanation: `Could not analyze: ${e.message}`,
+            keywords: [], crime_types: [],
+        };
+    }
+
+    // Attach metadata for transparent UI
+    decision.poi_data = poiData;
+    decision.sources = webData;
+    decision.sources_count = webData.length;
+
+    progressCallback('ai_done');
+    return decision;
+}
+
 async function handleAnalyzeRoute() {
     if (state.segments.length === 0) {
         showAlert('warning', '⚠️ No Route', 'Find a route first before analyzing.');
@@ -443,101 +539,55 @@ async function handleAnalyzeRoute() {
 
     progressPanel.classList.remove('hidden');
     progressBar.style.width = '0%';
+    _searchCache.clear(); // Fresh cache for each analysis run
 
-    const totalSteps = state.segments.length * 3; // search + places + analyze per segment
-    let completedSteps = 0;
-    const results = [];
+    const total = state.segments.length;
+    const batchSize = CONFIG.PARALLEL_BATCH_SIZE;
+    let completed = 0;
+    const allResults = new Array(total);
+    const startTime = Date.now();
 
     try {
-        for (let i = 0; i < state.segments.length; i++) {
-            const seg = state.segments[i];
+        // Process in parallel batches of PARALLEL_BATCH_SIZE
+        for (let batchStart = 0; batchStart < total; batchStart += batchSize) {
+            const batchEnd = Math.min(batchStart + batchSize, total);
+            const batchIndices = [];
+            for (let i = batchStart; i < batchEnd; i++) batchIndices.push(i);
 
-            // Step 1 & 2: Parallel fetch for Web Search and POI Data
-            progressText.textContent = `🔍 Scanning environment for Segment ${i + 1}...`;
-            progressDetails.textContent = `Fetching historical incidents and nearby POIs for "${seg.road_name}"`;
+            progressText.textContent = `⚡ Batch ${Math.floor(batchStart / batchSize) + 1}/${Math.ceil(total / batchSize)} — Analyzing segments ${batchStart + 1}–${batchEnd}...`;
+            progressDetails.textContent = `${batchSize} segments processed in parallel (Search + POI + AI)`;
 
-            const searchQuery = `"${seg.road_name}" Bengaluru AND (molestation OR harassment OR robbery OR crime OR news)`;
-
-            const midPointIdx = Math.floor(seg.coordinates.length / 2);
-            const midLat = seg.coordinates[midPointIdx][0];
-            const midLng = seg.coordinates[midPointIdx][1];
-
-            let webData = [];
-            let poiData = { bars_and_pubs: 0, alcohol_shops: 0, police_stations: 0, hospitals: 0 };
-
-            try {
-                const [searchRes, placesRes] = await Promise.all([
-                    fetch(`${CONFIG.API_BASE}/search?q=${encodeURIComponent(searchQuery)}`),
-                    fetch(`${CONFIG.API_BASE}/places?lat=${midLat}&lng=${midLng}`)
-                ]);
-
-                if (searchRes.ok) {
-                    const searchData = await searchRes.json();
-                    webData = searchData.results || [];
-                }
-                if (placesRes.ok) {
-                    poiData = await placesRes.json();
-                }
-            } catch (e) {
-                console.warn(`Environment scan failed for segment ${i + 1}:`, e);
-            }
-
-            completedSteps += 2;
-            progressBar.style.width = `${(completedSteps / totalSteps) * 100}%`;
-
-            // Step 3: AI analysis
-            progressText.textContent = `🧠 AI analyzing Segment ${i + 1}...`;
-            progressDetails.textContent = `DeepSeek evaluating safety weighing POIs vs Incidents`;
-
-            let decision;
-            try {
-                const analyzeRes = await fetch(`${CONFIG.API_BASE}/analyze`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        segment_id: seg.segment_id,
-                        road_name: seg.road_name,
-                        web_data: webData,
-                        poi_data: poiData
-                    }),
+            const batchPromises = batchIndices.map(i => {
+                return analyzeOneSegment(state.segments[i], i, (stage) => {
+                    if (stage === 'ai_done') {
+                        completed++;
+                        const pct = (completed / total) * 100;
+                        progressBar.style.width = `${pct}%`;
+                        const elapsed = (Date.now() - startTime) / 1000;
+                        const speed = (completed / elapsed).toFixed(1);
+                        const remaining = Math.ceil((total - completed) / (completed / elapsed));
+                        progressDetails.textContent = `✅ ${completed}/${total} done · ${speed} seg/s · ~${remaining}s left`;
+                    }
                 });
+            });
 
-                if (analyzeRes.ok) {
-                    decision = await analyzeRes.json();
-                    decision.poi_data = poiData; // Attach POI data for UI rendering
-                } else {
-                    throw new Error(`AI returned ${analyzeRes.status}`);
-                }
-            } catch (e) {
-                console.warn(`AI analysis failed for segment ${i + 1}:`, e);
-                decision = {
-                    segment_id: seg.segment_id,
-                    safety_status: 'UNKNOWN',
-                    confidence: 0.0,
-                    summary: 'Analysis unavailable',
-                    explanation: `Could not analyze: ${e.message}`,
-                    keywords: [],
-                    crime_types: [],
-                    sources_count: 0,
-                };
-            }
-
-            results.push(decision);
-            completedSteps++;
-            progressBar.style.width = `${(completedSteps / totalSteps) * 100}%`;
+            const batchResults = await Promise.all(batchPromises);
+            batchResults.forEach((result, idx) => {
+                allResults[batchIndices[idx]] = result;
+            });
         }
 
         // Done!
         const analysisData = {
             route_id: generateId(),
-            segment_results: results,
+            segment_results: allResults,
             processed_at: Date.now(),
         };
 
         state.analysisResults = analysisData;
         progressBar.style.width = '100%';
         progressText.textContent = '✅ Analysis complete!';
-        progressDetails.textContent = `${results.length} segments analyzed`;
+        progressDetails.textContent = `${allResults.length} segments analyzed across ${Math.ceil(total / batchSize)} batches`;
 
         setTimeout(() => {
             progressPanel.classList.add('hidden');
@@ -595,6 +645,47 @@ function displayResults(data) {
         const pd = r.poi_data || { bars_and_pubs: 0, alcohol_shops: 0, police_stations: 0, hospitals: 0 };
         const totalRisks = pd.bars_and_pubs + pd.alcohol_shops;
         const totalSafety = pd.police_stations + pd.hospitals;
+        const sources = r.sources || [];
+        const sourcesId = `sources-${idx}`;
+
+        // Build sources HTML — show actual referenced websites like Google AI mode
+        let sourcesHtml = '';
+        if (sources.length > 0) {
+            sourcesHtml = `
+                <div class="sources-toggle" onclick="document.getElementById('${sourcesId}').classList.toggle('hidden'); this.querySelector('.toggle-arrow').classList.toggle('rotated')">
+                    <span class="toggle-arrow">▶</span>
+                    <span>📚 ${sources.length} Sources Referenced — Click to view</span>
+                </div>
+                <div id="${sourcesId}" class="sources-panel hidden">
+                    ${sources.map((s, si) => `
+                        <div class="source-item">
+                            <div class="source-header">
+                                <span class="source-index">${si + 1}</span>
+                                <a href="${escapeHtml(s.url || '#')}" target="_blank" rel="noopener" class="source-title">${escapeHtml(s.title || 'Untitled')}</a>
+                            </div>
+                            <div class="source-snippet">${escapeHtml(s.snippet || '')}</div>
+                            <div class="source-footer">
+                                <span class="source-badge ${(s.source || '').toLowerCase().replace(/\s+/g, '-')}">${escapeHtml(s.source || 'Web')}</span>
+                                <span class="source-url">${escapeHtml(s.url || '')}</span>
+                            </div>
+                        </div>
+                    `).join('')}
+                </div>
+            `;
+        }
+
+        // Build POI detail breakdown
+        let poiDetailHtml = '';
+        if (totalRisks > 0 || totalSafety > 0) {
+            poiDetailHtml = `
+                <div class="poi-breakdown">
+                    ${pd.bars_and_pubs > 0 ? `<span class="poi-tag risk">🍺 ${pd.bars_and_pubs} Bars/Pubs</span>` : ''}
+                    ${pd.alcohol_shops > 0 ? `<span class="poi-tag risk">🍷 ${pd.alcohol_shops} Liquor Shops</span>` : ''}
+                    ${pd.police_stations > 0 ? `<span class="poi-tag safe">🚔 ${pd.police_stations} Police</span>` : ''}
+                    ${pd.hospitals > 0 ? `<span class="poi-tag safe">🏥 ${pd.hospitals} Hospitals</span>` : ''}
+                </div>
+            `;
+        }
 
         card.innerHTML = `
             <div class="segment-card-header">
@@ -603,15 +694,20 @@ function displayResults(data) {
             </div>
             <div class="segment-summary">${escapeHtml(r.explanation || r.summary || 'No details')}</div>
             <div class="segment-meta">
-                <span>🍷 ${totalRisks} Risk POIs</span>
-                <span>🚓 ${totalSafety} Safe POIs</span>
-                <span>Confidence: ${((r.confidence || 0) * 100).toFixed(0)}%</span>
+                <span>🍷 ${totalRisks} Risk</span>
+                <span>🚓 ${totalSafety} Safe</span>
+                <span>📊 ${((r.confidence || 0) * 100).toFixed(0)}%</span>
+                <span>📚 ${sources.length} Refs</span>
             </div>
+            ${poiDetailHtml}
             <div class="segment-keywords">
                 ${(r.keywords || []).slice(0, 5).map(k => `<span class="keyword-tag">${escapeHtml(k)}</span>`).join('')}
             </div>
+            ${sourcesHtml}
         `;
-        card.addEventListener('click', () => {
+        card.addEventListener('click', (e) => {
+            // Don't zoom if user clicks on a link or the sources toggle
+            if (e.target.tagName === 'A' || e.target.closest('.sources-toggle') || e.target.closest('.sources-panel')) return;
             const seg = state.segments[idx];
             if (seg) {
                 state.map.fitBounds(L.latLngBounds(
