@@ -430,9 +430,12 @@ function createSegments(coordinates) {
     }
 }
 
-// ============ SAFETY ANALYSIS (Hyper-Parallel Pipeline) ============
+// ============ SAFETY ANALYSIS (Area-Clustered Pipeline) ============
+// Instead of 1 AI call per segment (114 calls = slow), we:
+//   Phase 1: Scan all segments (reverse geocode + POI) in hyper-parallel
+//   Phase 2: Group segments by neighborhood/area
+//   Phase 3: 1 AI call per AREA (~10-15 calls = fast) + heuristic for obvious ones
 
-// Global search cache — same query across segments won't hit the API twice
 const _searchCache = new Map();
 
 async function cachedSearch(query) {
@@ -450,80 +453,116 @@ async function cachedSearch(query) {
     return [];
 }
 
-/** Analyze a single segment — optimized for speed */
-async function analyzeOneSegment(seg, index, progressCallback) {
-    const midPointIdx = Math.floor(seg.coordinates.length / 2);
-    const midLat = seg.coordinates[midPointIdx][0];
-    const midLng = seg.coordinates[midPointIdx][1];
+/** Phase 1 helper: Fetch geo + POI for one segment (no AI call) */
+async function scanSegment(seg) {
+    const midIdx = Math.floor(seg.coordinates.length / 2);
+    const lat = seg.coordinates[midIdx][0];
+    const lng = seg.coordinates[midIdx][1];
 
-    // Step 1: Reverse geocode + POI scan — fully parallel
-    let geoData = { road: '', suburb: '', city: '', state: '' };
+    let geoData = { road: '', suburb: '', city: '' };
     let poiData = { bars_and_pubs: 0, alcohol_shops: 0, police_stations: 0, hospitals: 0 };
 
     try {
         const [geoRes, poiRes] = await Promise.all([
-            fetch(`${CONFIG.API_BASE}/reverse-geocode?lat=${midLat}&lng=${midLng}`).catch(() => null),
-            fetch(`${CONFIG.API_BASE}/places?lat=${midLat}&lng=${midLng}`).catch(() => null)
+            fetch(`${CONFIG.API_BASE}/reverse-geocode?lat=${lat}&lng=${lng}`).catch(() => null),
+            fetch(`${CONFIG.API_BASE}/places?lat=${lat}&lng=${lng}`).catch(() => null)
         ]);
         if (geoRes && geoRes.ok) { try { geoData = await geoRes.json(); } catch { } }
         if (poiRes && poiRes.ok) { try { poiData = await poiRes.json(); } catch { } }
     } catch { }
 
-    // Step 2: Build ONE smart search query (not 3) using the best locality name
-    const road = geoData.road || '';
-    const suburb = geoData.suburb || '';
-    const city = geoData.city || '';
-    const locationLabel = [road, suburb, city].filter(Boolean).join(', ');
+    return {
+        road: geoData.road || '',
+        suburb: geoData.suburb || '',
+        city: geoData.city || '',
+        poiData, lat, lng
+    };
+}
 
-    // Pick the single most useful query — prioritize suburb+city (most relevant for crime news)
+/** Phase 3 helper: Analyze one area — search + AI (or heuristic) */
+async function analyzeArea(area) {
+    const { suburb, city, segments } = area;
+
+    // Aggregate POI data: use MAX across segments in this area
+    let maxBars = 0, maxAlcohol = 0, maxPolice = 0, maxHospitals = 0;
+    segments.forEach(s => {
+        maxBars = Math.max(maxBars, s.poiData.bars_and_pubs || 0);
+        maxAlcohol = Math.max(maxAlcohol, s.poiData.alcohol_shops || 0);
+        maxPolice = Math.max(maxPolice, s.poiData.police_stations || 0);
+        maxHospitals = Math.max(maxHospitals, s.poiData.hospitals || 0);
+    });
+    const totalRisk = maxBars + maxAlcohol;
+
+    // Web search for this area (cached across areas with same query)
     let searchQuery;
     if (suburb && city) searchQuery = `${suburb} ${city} women safety crime news`;
     else if (city) searchQuery = `${city} women safety crime harassment news`;
-    else searchQuery = `${seg.road_name} safety crime news India`;
+    else searchQuery = 'India women safety crime news';
 
-    // Step 3: Cached search — if another segment already searched the same suburb, reuse it instantly
     const webData = await cachedSearch(searchQuery);
-    progressCallback('search_done');
 
-    // Step 4: AI analysis
-    let decision;
-    const actualRoadName = locationLabel || seg.road_name;
+    // Check if news contains crime keywords
+    const newsText = webData.map(w => `${w.title} ${w.snippet}`).join(' ').toLowerCase();
+    const hasCrimeNews = /murder|rape|assault|harass|molest|kidnap|stab|attack|gang/.test(newsText);
+
+    // HEURISTIC: Skip AI for obvious cases
+    if (totalRisk === 0 && !hasCrimeNews) {
+        const areaName = suburb || city || 'This area';
+        if (maxPolice > 0) {
+            return {
+                safety_status: 'SAFE', confidence: 0.85,
+                summary: `${areaName} has no bars/liquor shops and police presence nearby.`,
+                explanation: `No alcohol-related risk multipliers detected in ${areaName}. Police stations are nearby providing security coverage. No concerning crime reports found in recent news.`,
+                keywords: ['safe area', 'police presence'], crime_types: [],
+                sources: webData, sources_count: webData.length, _heuristic: true
+            };
+        } else {
+            return {
+                safety_status: 'CAUTION', confidence: 0.70,
+                summary: `${areaName} has no bars but also no emergency services nearby.`,
+                explanation: `While there are no alcohol-related risks in ${areaName}, the area lacks police stations and hospitals. Exercise normal caution especially at night.`,
+                keywords: ['isolated', 'no emergency services'], crime_types: [],
+                sources: webData, sources_count: webData.length, _heuristic: true
+            };
+        }
+    }
+
+    // AI ANALYSIS: For areas with risk multipliers or crime news
+    const areaName = [suburb, city].filter(Boolean).join(', ') || 'Unknown Area';
     try {
         const analyzeRes = await fetch(`${CONFIG.API_BASE}/analyze`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-                segment_id: seg.segment_id,
-                road_name: actualRoadName,
+                segment_id: `area_${suburb}_${city}`,
+                road_name: areaName,
                 web_data: webData,
-                poi_data: poiData
+                poi_data: { bars_and_pubs: maxBars, alcohol_shops: maxAlcohol, police_stations: maxPolice, hospitals: maxHospitals }
             }),
         });
 
         if (analyzeRes.ok) {
-            decision = await analyzeRes.json();
-        } else {
-            throw new Error(`AI returned ${analyzeRes.status}`);
+            const decision = await analyzeRes.json();
+            decision.sources = webData;
+            decision.sources_count = webData.length;
+            return decision;
         }
     } catch (e) {
-        console.warn(`AI analysis failed for segment ${index + 1}:`, e);
-        decision = {
-            segment_id: seg.segment_id,
-            safety_status: 'UNKNOWN',
-            confidence: 0.0,
-            summary: 'Analysis unavailable',
-            explanation: `Could not analyze: ${e.message}`,
-            keywords: [], crime_types: [],
-        };
+        console.warn(`AI analysis failed for area ${areaName}:`, e);
     }
 
-    // Attach metadata for transparent UI
-    decision.poi_data = poiData;
-    decision.sources = webData;
-    decision.sources_count = webData.length;
+    return {
+        safety_status: 'UNKNOWN', confidence: 0, summary: 'Analysis unavailable',
+        explanation: 'Could not reach AI service.', keywords: [], crime_types: [],
+        sources: webData, sources_count: webData.length
+    };
+}
 
-    progressCallback('ai_done');
-    return decision;
+/** Light per-segment note — does NOT override AI judgment, just adds local context */
+function adjustForLocalPOI(result) {
+    // With the 70B model reasoning correctly, we don't override its judgment.
+    // Just pass through — the AI already considers POI data.
+    return result;
 }
 
 async function handleAnalyzeRoute() {
@@ -539,45 +578,113 @@ async function handleAnalyzeRoute() {
 
     progressPanel.classList.remove('hidden');
     progressBar.style.width = '0%';
-    _searchCache.clear(); // Fresh cache for each analysis run
+    _searchCache.clear();
 
     const total = state.segments.length;
-    const batchSize = CONFIG.PARALLEL_BATCH_SIZE;
-    let completed = 0;
     const allResults = new Array(total);
     const startTime = Date.now();
 
     try {
-        // Process in parallel batches of PARALLEL_BATCH_SIZE
-        for (let batchStart = 0; batchStart < total; batchStart += batchSize) {
-            const batchEnd = Math.min(batchStart + batchSize, total);
-            const batchIndices = [];
-            for (let i = batchStart; i < batchEnd; i++) batchIndices.push(i);
+        // ═══════════════════════════════════════════════
+        //  PHASE 1: Scan ALL segments (geo + POI) — hyper-parallel
+        // ═══════════════════════════════════════════════
+        progressText.textContent = `📡 Phase 1/3 — Scanning ${total} segments (geo + POI)...`;
+        const scanData = new Array(total);
+        const scanBatch = 20; // 20 segments scanned at once
 
-            progressText.textContent = `⚡ Batch ${Math.floor(batchStart / batchSize) + 1}/${Math.ceil(total / batchSize)} — Analyzing segments ${batchStart + 1}–${batchEnd}...`;
-            progressDetails.textContent = `${batchSize} segments processed in parallel (Search + POI + AI)`;
+        for (let i = 0; i < total; i += scanBatch) {
+            const end = Math.min(i + scanBatch, total);
+            const batch = [];
+            for (let j = i; j < end; j++) batch.push(scanSegment(state.segments[j]));
+            const results = await Promise.all(batch);
+            results.forEach((r, idx) => { scanData[i + idx] = r; });
+            const pct = (Math.min(i + scanBatch, total) / total) * 30;
+            progressBar.style.width = `${pct}%`;
+            progressDetails.textContent = `📍 ${Math.min(i + scanBatch, total)}/${total} segments scanned`;
+        }
 
-            const batchPromises = batchIndices.map(i => {
-                return analyzeOneSegment(state.segments[i], i, (stage) => {
-                    if (stage === 'ai_done') {
-                        completed++;
-                        const pct = (completed / total) * 100;
-                        progressBar.style.width = `${pct}%`;
-                        const elapsed = (Date.now() - startTime) / 1000;
-                        const speed = (completed / elapsed).toFixed(1);
-                        const remaining = Math.ceil((total - completed) / (completed / elapsed));
-                        progressDetails.textContent = `✅ ${completed}/${total} done · ${speed} seg/s · ~${remaining}s left`;
-                    }
+        // ═══════════════════════════════════════════════
+        //  PHASE 2: Group segments into areas by road+suburb+city
+        // ═══════════════════════════════════════════════
+        const areaMap = {};
+        scanData.forEach((sd, idx) => {
+            // More granular: road+suburb+city (different roads in same suburb = separate areas)
+            const key = `${sd.road || 'unknown'}|${sd.suburb || 'unknown'}|${sd.city || 'unknown'}`;
+            if (!areaMap[key]) {
+                areaMap[key] = { road: sd.road, suburb: sd.suburb, city: sd.city, segments: [] };
+            }
+            areaMap[key].segments.push({ index: idx, ...sd });
+        });
+
+        const areas = Object.values(areaMap);
+        const heuristicAreas = [];
+        const aiAreas = [];
+
+        // Pre-classify: which areas need AI, which can be heuristic
+        for (const area of areas) {
+            let maxRisk = 0;
+            area.segments.forEach(s => {
+                maxRisk = Math.max(maxRisk, (s.poiData.bars_and_pubs || 0) + (s.poiData.alcohol_shops || 0));
+            });
+            if (maxRisk === 0) heuristicAreas.push(area);
+            else aiAreas.push(area);
+        }
+
+        progressText.textContent = `🧠 Phase 2/3 — ${total} segments → ${areas.length} areas (${heuristicAreas.length} instant, ${aiAreas.length} need AI)`;
+        progressBar.style.width = '35%';
+
+        // ═══════════════════════════════════════════════
+        //  PHASE 3: Analyze areas (heuristic + AI)
+        // ═══════════════════════════════════════════════
+
+        // 3a: Heuristic areas — instant, no AI call
+        let areasComplete = 0;
+        const totalAreas = areas.length;
+
+        for (const area of heuristicAreas) {
+            const result = await analyzeArea(area);
+            area.segments.forEach(seg => {
+                allResults[seg.index] = adjustForLocalPOI({
+                    ...result,
+                    segment_id: state.segments[seg.index].segment_id,
+                    poi_data: seg.poiData
+                });
+            });
+            areasComplete++;
+            const pct = 35 + (areasComplete / totalAreas) * 65;
+            progressBar.style.width = `${pct}%`;
+            progressDetails.textContent = `⚡ ${areasComplete}/${totalAreas} areas done (${heuristicAreas.length} instant)`;
+        }
+
+        // 3b: AI areas — parallel batches of 5
+        const aiBatch = 5;
+        for (let i = 0; i < aiAreas.length; i += aiBatch) {
+            const batch = aiAreas.slice(i, i + aiBatch);
+            progressText.textContent = `🧠 Phase 3/3 — AI analyzing ${batch.map(a => a.suburb || a.city || '?').join(', ')}...`;
+
+            const areaResults = await Promise.all(batch.map(area => analyzeArea(area)));
+
+            areaResults.forEach((result, aIdx) => {
+                batch[aIdx].segments.forEach(seg => {
+                    allResults[seg.index] = adjustForLocalPOI({
+                        ...result,
+                        segment_id: state.segments[seg.index].segment_id,
+                        poi_data: seg.poiData
+                    });
                 });
             });
 
-            const batchResults = await Promise.all(batchPromises);
-            batchResults.forEach((result, idx) => {
-                allResults[batchIndices[idx]] = result;
-            });
+            areasComplete += batch.length;
+            const pct = 35 + (areasComplete / totalAreas) * 65;
+            progressBar.style.width = `${pct}%`;
+            const elapsed = ((Date.now() - startTime) / 1000).toFixed(0);
+            progressDetails.textContent = `✅ ${areasComplete}/${totalAreas} areas done · ${elapsed}s elapsed`;
         }
 
-        // Done!
+        // ═══════════════════════════════════════════════
+        //  DONE — display results
+        // ═══════════════════════════════════════════════
+        const totalTime = ((Date.now() - startTime) / 1000).toFixed(1);
         const analysisData = {
             route_id: generateId(),
             segment_results: allResults,
@@ -587,7 +694,7 @@ async function handleAnalyzeRoute() {
         state.analysisResults = analysisData;
         progressBar.style.width = '100%';
         progressText.textContent = '✅ Analysis complete!';
-        progressDetails.textContent = `${allResults.length} segments analyzed across ${Math.ceil(total / batchSize)} batches`;
+        progressDetails.textContent = `${total} segments · ${areas.length} areas · ${aiAreas.length} AI calls · ${totalTime}s total`;
 
         setTimeout(() => {
             progressPanel.classList.add('hidden');

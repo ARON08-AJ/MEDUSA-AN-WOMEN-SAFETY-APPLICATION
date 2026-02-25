@@ -23,7 +23,7 @@ ORS_API_KEY = '5b3ce3597851110001cf6248e9b839e4ae884eac934e07c8779d7b5c'
 ORS_BASE = 'https://api.openrouteservice.org'
 NVIDIA_API_KEY = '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'
 NVIDIA_BASE_URL = 'https://integrate.api.nvidia.com/v1'
-DEEPSEEK_MODEL = 'deepseek-ai/deepseek-r1-distill-llama-8b'
+DEEPSEEK_MODEL = 'meta/llama-3.3-70b-instruct'
 DDG_URL = 'https://html.duckduckgo.com/html/'
 PORT = 3000
 
@@ -449,34 +449,33 @@ class SafetyHandler(SimpleHTTPRequestHandler):
             hospitals_count = poi_data.get('hospitals', 0)
             sources_count = len(web_data)
 
-            prompt = f"""Imagine you are a local woman who has lived in India for 30 years. You are walking alone through this road at 10 PM at night. Think about how you would genuinely FEEL walking through this area. Consider everything below and reason like a real person — not a machine.
+            prompt = f"""You are a practical, experienced local woman evaluating road safety in India. Make a balanced, realistic judgment — not paranoid, not naive.
 
-ROAD: {road_name}
+LOCATION: {road_name}
 
-WHAT'S AROUND YOU (within 1km):
-- {bars_count} bars and pubs
-- {alcohol_count} liquor/wine shops
-- {police_count} police stations
-- {hospitals_count} hospitals or clinics
+INFRASTRUCTURE AROUND THIS SPOT:
+- {bars_count} bars/pubs (risk: drunk people at night)
+- {alcohol_count} liquor shops (risk: drunk people)
+- {police_count} police stations (PROTECTIVE: you can run there if in danger)
+- {hospitals_count} hospitals/clinics (PROTECTIVE: emergency help is available)
 
-WHAT THE NEWS SAYS ({sources_count} articles found):
+NEWS ARTICLES ABOUT THIS AREA ({sources_count} found):
 {context}
 
-Now think through this naturally:
-- If there are many bars and liquor shops around, drunk people will be on the streets at night. Would you feel safe?
-- If there's no police station nearby, who would you call if something happened?
-- What do the news articles tell you about this area? Have incidents happened here?
-- Does the overall atmosphere of this road feel safe, risky, or dangerous for a woman alone?
+IMPORTANT — Think about ALL these factors together:
+1. RECENCY: Is the news article recent or old? Older incidents may not reflect current safety.
+2. PROTECTIVE INFRASTRUCTURE: If there are police stations and hospitals nearby, you CAN get help. This significantly reduces real danger even if incidents have occurred in the district.
+3. BUSY vs ISOLATED: A busy commercial area with hospitals and police is safer than an isolated stretch with the same crime history.
+4. ACTUAL bars/pubs: If there are 0 bars and 0 liquor shops at THIS spot, there is no alcohol-related risk HERE even if the broader district has issues.
+5. DISTRICT vs SPOT: A crime reported in a large district doesn't mean every road in that district is dangerous. Consider if the news is about THIS specific road or the general region.
 
-Based on your genuine human judgment, classify this as:
-- SAFE: You would walk here comfortably without worry
-- CAUTION: You would be alert and vigilant, maybe keep someone on call
-- UNSAFE: You would avoid walking here alone at night
+CLASSIFICATION GUIDE:
+- SAFE: No bars nearby + police/hospitals present + no hyper-local crime news = you'd walk comfortably
+- CAUTION: Some concerns (crime news in district, or isolated area) but help is accessible = stay alert
+- UNSAFE: Bars/liquor nearby + no police + specific crime incidents at this location = avoid alone at night
 
-In your explanation, you MUST reference specific news articles by their source name (like "Deccan Herald reported..." or "According to Times of India..."). Talk about what those articles say and why it matters.
-
-Respond ONLY with this JSON (no markdown, no extra text):
-{{"safety_status": "SAFE|CAUTION|UNSAFE", "confidence": 0.0-1.0, "summary": "One natural sentence about this road's safety", "explanation": "2-3 sentences reasoning like a real person, citing specific news sources", "keywords": ["keyword1"], "crime_types": ["type1"]}};"""
+Respond ONLY with this JSON (no markdown, no thinking tags):
+{{"safety_status": "SAFE|CAUTION|UNSAFE", "confidence": 0.0-1.0, "summary": "One natural sentence", "explanation": "2-3 sentences with balanced reasoning, citing sources by name and weighing both risk AND protective factors", "keywords": ["keyword1"], "crime_types": ["type1"]}};"""
 
             # Call DeepSeek via NVIDIA
             deepseek_body = json.dumps({
