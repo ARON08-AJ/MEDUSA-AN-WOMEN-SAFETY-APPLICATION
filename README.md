@@ -1,287 +1,302 @@
-# Women Safety EPS (Edge Protection System)
+# MEDUSA - Women Safety EPS
 
-A comprehensive women's safety application using hybrid AI architecture with continuous route monitoring through virtual checkpoints.
+MEDUSA is a women safety project built around an Edge Protection System (EPS). The codebase now has two active user-facing versions and one separate backend service:
 
-## 🎯 Project Overview
+- A Kotlin Android app in `android/`
+- A browser website in `website/`
+- A Kotlin backend service in `kotlin-backend/`
 
-This is an **EPS (Edge Protection System)** based women safety application where safety is monitored throughout the journey using multiple edge checkpoints, not just at the end of a road. Unlike traditional SOS apps that react after incidents, this system **prevents danger before it happens** through:
+The old Python backend files remain in `backend/` only as legacy reference material. The active backend for the Kotlin app is the separate Kotlin service.
 
-- **Virtual Path Segments**: Software-based checkpoints on unsafe roads
-- **Continuous Monitoring**: Real-time progress tracking through segments
-- **Hybrid AI Architecture**: On-device (LLaMA 3.2 - 1B) + Cloud (DeepSeek-V3.2)
-- **Offline-Aware**: Works even with poor connectivity using cached data
-- **Proactive Alerts**: Warns users before entering risky areas
+## Project Story
 
-## 🏗️ System Architecture
+The project started as a women safety platform with a Python backend and a browser-based web app. It then expanded into a Kotlin Android app and was later migrated so the backend logic could live in Kotlin as well.
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    ANDROID APPLICATION                       │
-│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐      │
-│  │ Google Maps  │  │   Location   │  │  Room Cache  │      │
-│  │     SDK      │  │   Service    │  │   (SQLite)   │      │
-│  └──────────────┘  └──────────────┘  └──────────────┘      │
-│         │                  │                  │              │
-│  ┌──────────────────────────────────────────────────┐      │
-│  │          LLaMA 3.2 - 1B (On-Device AI)           │      │
-│  │    • Summarization  • Keywords  • Privacy        │      │
-│  └──────────────────────────────────────────────────┘      │
-└─────────────────────────────────────────────────────────────┘
-                            │
-                            ▼ HTTPS/REST API
-┌─────────────────────────────────────────────────────────────┐
-│                    BACKEND (FastAPI)                         │
-│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐      │
-│  │ Web Scraper  │  │  PostgreSQL  │  │  AI Service  │      │
-│  │   (FREE)     │  │   Database   │  │  DeepSeek    │      │
-│  │ • DuckDuckGo │  │              │  │   V3.2       │      │
-│  │ • Wikipedia  │  │              │  │              │      │
-│  │ • Crime Data │  │              │  │              │      │
-│  └──────────────┘  └──────────────┘  └──────────────┘      │
-└─────────────────────────────────────────────────────────────┘
-```
+Today, the repository keeps the same product idea, but with a clearer split:
 
-## 📱 Key Features
+- The Android Kotlin app is the primary mobile experience.
+- The website remains its own browser experience and keeps its existing flow.
+- The Kotlin backend mirrors the old API surface and handles server-side persistence and integrations.
+- The legacy Python backend is preserved only so the original FastAPI implementation can still be inspected.
 
-### 1. Virtual Path Segments
-- Unsafe roads divided into software checkpoints
-- No physical sensors required
-- Continuous safety evaluation as user moves
+## How The Project Flows
 
-### 2. Hybrid AI System
+### Android flow
 
-**On-Device (LLaMA 3.2 - 1B)**
-- Privacy-preserving local summarization
-- Keyword extraction
-- Low latency processing
-- Works offline
+1. The user opens the Kotlin Android app.
+2. The app starts in a standalone, local-first mode by default.
+3. The user signs in, registers, or continues as a guest depending on the flow.
+4. The app shows the map, route search, live safety monitoring, emergency contacts, and SOS actions.
+5. When backend sync is enabled, the app talks to the Kotlin backend for auth, contacts, route analysis, and SOS-related server work.
+6. The app still keeps its core usability even when the backend is unavailable.
 
-**Cloud (DeepSeek-V3.2)**
-- Comprehensive reasoning over all data
-- Safety classification (Safe/Caution/Unsafe)
-- Confidence scoring
-- Detailed explanations
+### Website flow
 
-### 3. Free Web Data Sources
-- **DuckDuckGo**: Real-time safety news
-- **Wikipedia**: Area information
-- **Crime Datasets**: Public crime statistics
-- **100% FREE** - No paid APIs
+1. The user opens the browser website.
+2. `website/server.py` serves the HTML, CSS, and JavaScript frontend.
+3. That Python server also handles the website’s own API routes, auth, contacts, search, geocoding, route analysis, and SOS flow.
+4. The website uses localStorage and a service worker so the browser experience still works with fallback behavior.
+5. This website flow stays as it was; it is not forced through the Kotlin backend.
 
-### 4. Offline Support
-- Cached safety reports (24-hour validity)
-- Distance-based segment tracking
-- Estimated travel time calculations
-- Graceful degradation in low connectivity
+### Kotlin backend flow
 
-## 🚀 Getting Started
+1. The Android app or a container deployment calls the Kotlin backend in `kotlin-backend/`.
+2. `Application.kt` starts the Ktor server and registers the API routes.
+3. `DatabaseManager.kt` stores users, sessions, contacts, decisions, and summaries in SQLite.
+4. `AnalysisService.kt`, `GeoSearchService.kt`, and `SosEmailService.kt` provide the safety analysis, search, geocoding, place lookup, and emergency email behavior.
+5. The backend can optionally serve the website static files if `WEBSITE_DIR` is configured.
 
-### Prerequisites
+### Legacy Python backend flow
 
-**Android Development:**
-- Android Studio Hedgehog or newer
-- JDK 17+
-- Android SDK 24+
-- Google Maps API Key
+1. The old Python FastAPI backend still exists in `backend/`.
+2. It represents the original server-side implementation used before the Kotlin migration.
+3. It is no longer the active backend for the Kotlin app.
+4. It is kept for reference, comparison, and historical context.
 
-**Backend Development:**
-- Python 3.10+
-- PostgreSQL
-- NVIDIA API Key (for DeepSeek)
+## Repository Layout
 
-### Installation
-
-#### 1. Clone Repository
-```bash
-cd "d:\WOMEN SAFETY"
+```text
+WOMEN SAFETY/
+|-- android/                  Kotlin Android app
+|   |-- app/                  Main Android application module
+|   |-- build.gradle.kts      Android build configuration
+|   `-- settings.gradle.kts
+|
+|-- kotlin-backend/           Active Kotlin backend service
+|   |-- src/main/kotlin/      Ktor app, API models, services, and storage
+|   |-- build.gradle.kts      Backend build configuration
+|   |-- Dockerfile            Backend container image
+|   `-- README.md             Backend-specific notes
+|
+|-- website/                  Independent browser app
+|   |-- index.html            Main UI shell
+|   |-- styles.css            Web styling
+|   |-- app.js                Route and safety logic
+|   |-- auth.js               Login/register/logout flow
+|   |-- sos.js                Emergency contacts and SOS flow
+|   |-- sw.js                 Service worker for offline support
+|   `-- server.py             Local website server
+|
+|-- backend/                  Legacy Python backend
+|   |-- app/                  Old FastAPI API layer and services
+|   |-- requirements.txt      Python dependencies
+|   |-- venv/                 Legacy Python virtual environment
+|   `-- README.md             Legacy backend notes
+|
+|-- docker-compose.yml        Optional Kotlin backend container setup
+|-- QUICKSTART.md             Older short setup guide
+|-- DEPLOYMENT.md             Older deployment notes
+`-- README.md                 This project overview
 ```
 
-#### 2. Backend Setup
+## What Each Part Does
 
-```bash
-cd backend
+### Kotlin Android app
 
-# Create virtual environment
-python -m venv venv
-venv\Scripts\activate  # Windows
-# source venv/bin/activate  # Linux/Mac
+The Android app is a real Kotlin application, not a wrapper around the website. It uses Jetpack Compose, Material 3, Maps, Room, Retrofit, coroutines, and ViewModel-backed UI state.
 
-# Install dependencies
-pip install -r requirements.txt
+Main responsibilities:
 
-# Setup environment
-cp .env.example .env
-# Edit .env with your DATABASE_URL and API keys
+- Standalone by default through `STANDALONE_MODE=true`
+- Local-first auth and contacts
+- Route planning and map interaction
+- Safety analysis and journey monitoring
+- Emergency contacts and SOS escalation
+- Offline cache through Room
+- Optional sync to the Kotlin backend when you want server-backed flows
 
-# Run locally
-uvicorn app.main:app --reload
-```
+The Android app’s main entry point is the Kotlin activity in `android/app/src/main/java/com/womensafety/eps/ui/MainActivity.kt`.
 
-#### 3. Android Setup
+### Website
 
-```bash
-cd android
+The website is a separate browser application. It is not FastAPI-based; it is served by the Python `http.server`-style script in `website/server.py` and uses JavaScript for its client behavior.
 
-# Add your Maps API key to local.properties
-echo "MAPS_API_KEY=your_key_here" >> local.properties
+Main responsibilities:
 
-# Update backend URL in ApiClient.kt
-# (Replace placeholder with your Render URL)
+- Browser-first route and safety experience
+- Auth, contacts, route analysis, and SOS flows in the browser
+- Service worker support for offline use
+- localStorage fallback when network services are unavailable
+- Optional API proxying and static serving from the website server itself
 
-# Build and run
-./gradlew assembleDebug
-```
+Important website files:
 
-## 📊 Database Schema
+- `website/index.html`
+- `website/app.js`
+- `website/auth.js`
+- `website/sos.js`
+- `website/sw.js`
+- `website/server.py`
 
-### PostgreSQL Tables
+### Kotlin backend
 
-**road_segments**
-- segment_id (PK)
-- road_name, coordinates
-- safety_status, confidence
-- last_updated
+The Kotlin backend is the active server-side implementation for the Kotlin app. It is a Ktor/JVM service that mirrors the old backend behavior but does not depend on Python.
 
-**web_reports**
-- report_id (PK)
-- segment_id, source_type
-- content, url, fetched_at
+Main responsibilities:
 
-**summaries**
-- summary_id (PK)
-- segment_id, summary_text
-- keywords, crime_types
-- severity_hint
+- Auth, session, and contact storage in SQLite
+- Route analysis and cached decisions
+- Home feed generation
+- Search, geocoding, reverse geocoding, and nearby place lookups
+- SOS email support
+- Optional static hosting for the website
 
-**safety_decisions**
-- decision_id (PK)
-- segment_id, safety_status
-- confidence, explanation
-- reasoning_content, expires_at
+Important backend files:
 
-### SQLite (Android - Room)
+- `kotlin-backend/src/main/kotlin/com/womensafety/eps/backend/Application.kt`
+- `kotlin-backend/src/main/kotlin/com/womensafety/eps/backend/DatabaseManager.kt`
+- `kotlin-backend/src/main/kotlin/com/womensafety/eps/backend/service/AnalysisService.kt`
+- `kotlin-backend/src/main/kotlin/com/womensafety/eps/backend/service/GeoSearchService.kt`
+- `kotlin-backend/src/main/kotlin/com/womensafety/eps/backend/service/SosEmailService.kt`
 
-Same schema cached locally for offline access.
+### Legacy Python backend
 
-## 🌐 Deployment
+The legacy Python backend is still present for reference, but it is no longer the active backend for the Kotlin app.
 
-### Backend on Render (Free Tier)
+What is still in there:
 
-1. Create account on [Render.com](https://render.com)
-2. Create new **Web Service**
-3. Connect GitHub repository
-4. Configure:
-   - Build Command: `pip install -r requirements.txt`
-   - Start Command: `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
-5. Add environment variables:
-   - `DATABASE_URL` (from Render PostgreSQL)
-   - `NVIDIA_API_KEY`
-6. Deploy!
+- `backend/app/main.py` and the FastAPI app setup
+- `backend/app/api/v1/` route and schema modules
+- `backend/app/services/` business logic from the original Python stack
+- `backend/requirements.txt`
+- `backend/venv/` and other local Python runtime artifacts
 
-### Android App
+If you are developing the Kotlin path, treat this folder as archived Python history rather than the live service.
 
-Build release APK:
+## Current Status
+
+The Kotlin Android app is already functional as a standalone app. The remaining work is mainly polish, parity, and deployment hardening.
+
+The Kotlin backend has been separated into its own folder and builds successfully.
+
+The website flow still works as its own independent browser app.
+
+## Local Setup
+
+### 1. Android app
+
 ```bash
 cd android
-./gradlew assembleRelease
+.\gradlew.bat assembleDebug
 ```
 
-APK location: `android/app/build/outputs/apk/release/`
+### 2. Website app
 
-## 🔐 API Endpoints
-
-| Endpoint | Method | Description |
-|----------|--------|-------------|
-| `/api/v1/analyze-route` | POST | Analyze route segments |
-| `/api/v1/get-cached-analysis` | POST | Get cached results |
-| `/api/v1/submit-local-summary` | POST | Submit local AI summary |
-| `/api/v1/health` | GET | Health check |
-
-## 🧪 Testing
-
-### Backend Tests
 ```bash
-cd backend
-pytest
+cd website
+python server.py
 ```
 
-### Android Tests
+Open:
+
+```text
+http://localhost:3000
+```
+
+### 3. Kotlin backend
+
+Use JDK 17 and Gradle 8.8 or later.
+
 ```bash
-cd android
-./gradlew test
-./gradlew connectedAndroidTest
+cd kotlin-backend
+gradle build
+gradle run
 ```
 
-## 📝 Usage Flow
+### 4. Docker backend stack
 
-1. **User opens app** → Grants location permission
-2. **Selects route** → App divides into virtual segments
-3. **Analyzes route** → Backend fetches web data + DeepSeek analyzes
-4. **Starts journey** → Continuous segment tracking begins
-5. **Progresses through segments** → Real-time safety monitoring
-6. **Receives alerts** → Proactive warnings for unsafe areas
-7. **Completes journey** → Journey data saved
+```bash
+docker compose up --build
+```
 
-## 🎓 Educational Purpose
+This starts the Kotlin backend service in `kotlin-backend/` and mounts the website folder for optional static hosting.
 
-This project is designed as a **college-level software engineering project** demonstrating:
+## Key API Surface
 
-- Full-stack mobile development
-- Cloud integration (Render, NVIDIA)
-- AI/ML integration (LLaMA, DeepSeek)
-- Real-world problem solving
-- Free/open-source technology stack
+### Kotlin backend
 
-## 🔧 Technologies Used
+- `GET /health`
+- `GET /api/v1/health`
+- `POST /api/v1/home-feed`
+- `POST /api/v1/analyze-route`
+- `POST /api/v1/scrape-route`
+- `POST /api/v1/get-cached-analysis`
+- `POST /api/v1/submit-local-summary`
+- `POST /api/auth/register`
+- `POST /api/auth/login`
+- `POST /api/auth/logout`
+- `GET /api/auth/me`
+- `GET /api/contacts`
+- `POST /api/contacts`
+- `DELETE /api/contacts/{id}`
+- `GET /api/search`
+- `GET /api/geocode`
+- `GET /api/reverse-geocode`
+- `GET /api/places`
+- `POST /api/places-bulk`
+- `POST /api/analyze`
+- `POST /api/sos/email`
+- `GET /api/ors`
+- `POST /api/ors`
 
-### Frontend (Android)
-- Kotlin
-- Google Maps SDK
-- Room Database
-- Retrofit
-- Coroutines & Flow
-- ViewModel & LiveData
+### Website server
 
-### Backend (Python)
-- FastAPI
-- PostgreSQL
-- SQLAlchemy
-- DuckDuckGo Search
-- BeautifulSoup
-- OpenAI SDK (for NVIDIA API)
+The browser app uses the routes in `website/server.py` for its own `/api/*` flow. The website does not need the Kotlin backend for its current behavior.
 
-### AI Models
-- **LLaMA 3.2 - 1B** (On-device)
-- **DeepSeek-V3.2** (Cloud via NVIDIA API)
+## Configuration
 
-### Infrastructure
-- Render (Backend hosting)
-- PostgreSQL (Database)
-- Google Maps (Frontend maps)
+### Android
 
-## 📄 License
+- `android/app/build.gradle.kts` keeps `STANDALONE_MODE=true` by default
+- `android/local.properties` can hold cloud AI and map keys for development
 
-Educational project for academic purposes.
+### Kotlin backend
 
-## 👥 Contributors
+Important environment variables:
 
-College Project Team
+- `PORT`
+- `SQLITE_PATH`
+- `WEBSITE_DIR`
+- `NVIDIA_API_KEY`
+- `NVIDIA_BASE_URL`
+- `NVIDIA_ANALYSIS_MODEL`
+- `NVIDIA_WEB_MODEL`
+- `ORS_API_KEY`
+- `MAILJET_API_KEY`
+- `MAILJET_SECRET_KEY`
+- `MAILJET_FROM_EMAIL`
+- `MAILJET_FROM_NAME`
+- `ALLOWED_ORIGINS`
 
-## 🙏 Acknowledgments
+### Website server
 
-- Google Maps for mapping services
-- NVIDIA for DeepSeek API access
-- DuckDuckGo for free search
-- Open-source community
+The browser server keeps its own Python-side settings inside `website/server.py`, including SQLite path, API keys, and proxy behavior.
 
-## 📧 Support
+## Why The Folders Look Mixed
 
-For questions or issues, please refer to the project documentation in each subdirectory:
-- [Android README](android/README.md)
-- [Backend README](backend/README.md)
+The repository now has a cleaner split:
 
----
+- `kotlin-backend/` owns the active Kotlin backend source and build files.
+- `backend/` keeps the archived Python FastAPI code, its virtual environment, and its old deployment notes.
+- `website/` keeps the browser app and its own Python server.
 
-**Built with ❤️ for Women's Safety**
-#   M E D U S A - W O M E N - S A F E T Y - A P P L I C A T I O N  
- 
+So if you see Python files or `venv` under `backend/`, that is legacy code, not part of the Kotlin service.
+
+## Project Notes
+
+- The Android app and the website are separate clients.
+- The Kotlin backend is a separate service in `kotlin-backend/` and can be used when you want compatible APIs or container deployment.
+- The legacy Python backend stays in `backend/` for reference only.
+- The Kotlin app is already usable now; remaining work is mostly polish, parity, and deployment hardening.
+
+## Reference Files
+
+- Kotlin backend guide: [kotlin-backend/README.md](kotlin-backend/README.md)
+- Legacy Python backend guide: [backend/README.md](backend/README.md)
+- Website server: [website/server.py](website/server.py)
+- Android app entry point: [android/app/src/main/java/com/womensafety/eps/ui/MainActivity.kt](android/app/src/main/java/com/womensafety/eps/ui/MainActivity.kt)
+- Kotlin backend entry point: [kotlin-backend/src/main/kotlin/com/womensafety/eps/backend/Application.kt](kotlin-backend/src/main/kotlin/com/womensafety/eps/backend/Application.kt)
+
+## License
+
+Educational project for academic use.

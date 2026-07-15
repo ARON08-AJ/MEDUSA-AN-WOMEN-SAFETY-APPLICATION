@@ -19,6 +19,7 @@ const state = {
     map: null,
     routeLayer: null,
     segmentLayers: [],
+    segmentMarkers: [],
     markers: [],
     originLatLng: null,
     destinationLatLng: null,
@@ -31,6 +32,19 @@ const state = {
     currentSegmentIndex: 0,
     autocompleteTimers: {},
     activeDropdown: null,
+    // GPS & Journey
+    gpsWatchId: null,
+    liveMarker: null,
+    lastGpsPosition: null,
+    lastGpsTime: null,
+    confirmedCheckpoints: new Set(),
+    gpsLostTimer: null,
+    // Journey telemetry (used by SOS email)
+    journeyStartTime: null,     // ISO string set when journey starts
+    offlineSince: null,          // ISO string set when GPS signal lost
+    tripDistanceKm: 0,           // cumulative km travelled
+    avgPaceMinKm: null,          // avg min/km from GPS positions
+    _paceReadings: [],           // internal array for rolling average
 };
 
 // ============ INIT ============
@@ -39,11 +53,17 @@ document.addEventListener('DOMContentLoaded', () => {
     initAutocomplete();
     bindEvents();
     checkOnlineStatus();
+    // Register Service Worker for offline support
+    if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('/sw.js').then(() => {
+            console.log('📦 Service Worker registered');
+        }).catch(err => console.warn('SW registration failed:', err));
+    }
 });
 
 function initMap() {
     state.map = L.map('map', {
-        zoomControl: true,
+        zoomControl: false,
         attributionControl: true,
     }).setView(CONFIG.DEFAULT_CENTER, CONFIG.DEFAULT_ZOOM);
 
@@ -242,11 +262,21 @@ function bindEvents() {
     document.getElementById('btnStartJourney').addEventListener('click', handleStartJourney);
     document.getElementById('btnStopJourney').addEventListener('click', handleStopJourney);
     document.getElementById('btnClearRoute').addEventListener('click', handleClearRoute);
+    document.getElementById('btnZoomIn').addEventListener('click', () => state.map?.zoomIn());
+    document.getElementById('btnZoomOut').addEventListener('click', () => state.map?.zoomOut());
     document.getElementById('btnCloseResults').addEventListener('click', () => {
         document.getElementById('resultsPanel').classList.add('hidden');
     });
     document.getElementById('btnDismissAlert').addEventListener('click', () => {
         document.getElementById('alertToast').classList.add('hidden');
+    });
+
+    // Use My Location button
+    document.getElementById('btnMyLocation')?.addEventListener('click', handleUseMyLocation);
+
+    // SOS button
+    document.getElementById('btnSOS')?.addEventListener('click', () => {
+        if (typeof SOS !== 'undefined') SOS.showSOSOverlay('manual');
     });
 
     window.addEventListener('online', () => updateConnectionStatus(true));
@@ -262,6 +292,48 @@ function updateConnectionStatus(online) {
     const text = badge.querySelector('.status-text');
     badge.className = online ? 'status-badge online' : 'status-badge offline';
     text.textContent = online ? 'Online' : 'Offline';
+    // Update journey panel too
+    const jStatus = document.getElementById('jOnlineStatus');
+    if (jStatus) jStatus.textContent = online ? '📶 Online' : '📵 Offline';
+}
+
+// ============ USE MY LOCATION ============
+function handleUseMyLocation() {
+    const btn = document.getElementById('btnMyLocation');
+    if (!navigator.geolocation) {
+        showAlert('error', '❌ GPS Not Available', 'Your browser does not support geolocation.');
+        return;
+    }
+    btn.textContent = '⏳';
+    navigator.geolocation.getCurrentPosition(
+        async (pos) => {
+            const lat = pos.coords.latitude;
+            const lng = pos.coords.longitude;
+            state.originLatLng = { lat, lng };
+            // Reverse geocode to get place name
+            try {
+                const res = await fetch(`${CONFIG.API_BASE}/reverse-geocode?lat=${lat}&lng=${lng}`);
+                if (res.ok) {
+                    const geo = await res.json();
+                    const name = [geo.road, geo.suburb, geo.city].filter(Boolean).join(', ') || `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+                    state.originName = name;
+                    document.getElementById('originInput').value = name;
+                    document.getElementById('originClear').classList.remove('hidden');
+                }
+            } catch {
+                document.getElementById('originInput').value = `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+            }
+            addMarker(state.originLatLng, 'origin', 'A');
+            state.map.setView([lat, lng], 14);
+            btn.textContent = '📍';
+            showAlert('success', '📍 Location Found', 'Your current location has been set as the starting point.');
+        },
+        (err) => {
+            btn.textContent = '📍';
+            showAlert('error', '❌ Location Error', err.message || 'Could not get your location. Check GPS permissions.');
+        },
+        { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+    );
 }
 
 // ============ MAP INTERACTIONS ============
@@ -269,15 +341,35 @@ function handleMapClick(latlng) {
     if (!state.originLatLng) {
         state.originLatLng = latlng;
         state.originName = `${latlng.lat.toFixed(5)}, ${latlng.lng.toFixed(5)}`;
-        addMarker(latlng, 'origin', '📍 Start');
         document.getElementById('originInput').value = state.originName;
         document.getElementById('originClear').classList.remove('hidden');
+        addMarker(latlng, 'origin', '📍 Start');
+        // Reverse geocode for better place name
+        fetch(`${CONFIG.API_BASE}/reverse-geocode?lat=${latlng.lat}&lng=${latlng.lng}`)
+            .then(r => r.ok ? r.json() : null).then(geo => {
+                if (!geo) return;
+                const name = [geo.road, geo.suburb, geo.city].filter(Boolean).join(', ');
+                if (name) {
+                    state.originName = name;
+                    document.getElementById('originInput').value = name;
+                }
+            }).catch(() => {});
     } else if (!state.destinationLatLng) {
         state.destinationLatLng = latlng;
         state.destinationName = `${latlng.lat.toFixed(5)}, ${latlng.lng.toFixed(5)}`;
-        addMarker(latlng, 'destination', '🏁 End');
         document.getElementById('destinationInput').value = state.destinationName;
         document.getElementById('destClear').classList.remove('hidden');
+        addMarker(latlng, 'destination', '🏁 End');
+        // Reverse geocode for better place name
+        fetch(`${CONFIG.API_BASE}/reverse-geocode?lat=${latlng.lat}&lng=${latlng.lng}`)
+            .then(r => r.ok ? r.json() : null).then(geo => {
+                if (!geo) return;
+                const name = [geo.road, geo.suburb, geo.city].filter(Boolean).join(', ');
+                if (name) {
+                    state.destinationName = name;
+                    document.getElementById('destinationInput').value = name;
+                }
+            }).catch(() => {});
     }
 }
 
@@ -347,10 +439,18 @@ async function handleGetRoute() {
     }
 
     try {
-        showAlert('info', '🗺️ Finding Route', 'Calculating the best route...');
-        const route = await fetchRoute(state.originLatLng, state.destinationLatLng);
-        displayRoute(route);
-        hideAlert();
+        showAlert('info', '🗺️ Finding Routes', 'Calculating routes including alternatives...');
+        const routes = await fetchRoutes(state.originLatLng, state.destinationLatLng);
+
+        if (routes.length === 1) {
+            // Only one route found — use it directly
+            displayRoute(routes[0]);
+            hideAlert();
+        } else {
+            // Multiple routes — show all on map and let user choose
+            displayMultipleRoutes(routes);
+            hideAlert();
+        }
     } catch (err) {
         showAlert('error', '❌ Route Error', err.message || 'Failed to find route.');
     }
@@ -365,9 +465,9 @@ function parseCoords(text) {
     return null;
 }
 
-async function fetchRoute(origin, destination) {
-    // Use OSRM (free, no API key needed) for routing
-    const url = `https://router.project-osrm.org/route/v1/foot/${origin.lng},${origin.lat};${destination.lng},${destination.lat}?overview=full&geometries=geojson&steps=true`;
+async function fetchRoutes(origin, destination) {
+    // OSRM supports alternatives — request up to 3 routes
+    const url = `https://router.project-osrm.org/route/v1/driving/${origin.lng},${origin.lat};${destination.lng},${destination.lat}?overview=full&geometries=geojson&steps=true&alternatives=3`;
     const res = await fetch(url);
 
     if (!res.ok) {
@@ -380,14 +480,94 @@ async function fetchRoute(origin, destination) {
         throw new Error('No route found between these locations');
     }
 
-    const route = data.routes[0];
-    const coords = route.geometry.coordinates.map(c => [c[1], c[0]]); // [lat, lng]
-
-    return {
-        coordinates: coords,
+    return data.routes.map((route, idx) => ({
+        coordinates: route.geometry.coordinates.map(c => [c[1], c[0]]),
         distance: route.distance || 0,
         duration: route.duration || 0,
-    };
+        routeIndex: idx,
+    }));
+}
+
+const ROUTE_COLORS = ['#8b5cf6', '#06b6d4', '#f59e0b']; // purple, teal, orange
+const ROUTE_LABELS = ['Route A (Primary)', 'Route B (Alternative)', 'Route C (Alternative)'];
+
+function displayMultipleRoutes(routes) {
+    clearRouteDisplay();
+    state.allRoutes = routes;
+    state.altRouteLayers = [];
+
+    // Draw all routes on the map
+    routes.forEach((route, idx) => {
+        const layer = L.polyline(route.coordinates, {
+            color: ROUTE_COLORS[idx] || '#999',
+            weight: idx === 0 ? 5 : 4,
+            opacity: idx === 0 ? 0.85 : 0.45,
+            dashArray: idx === 0 ? null : '10, 8',
+            smoothFactor: 1.2,
+        }).addTo(state.map);
+        layer.bindTooltip(`${ROUTE_LABELS[idx]} — ${formatDistance(route.distance)}`, { sticky: true });
+        state.altRouteLayers.push(layer);
+    });
+
+    const allCoords = routes.flatMap(r => r.coordinates);
+    state.map.fitBounds(L.latLngBounds(allCoords), { padding: [60, 60] });
+
+    // Show bottom HUD with stats for primary route
+    document.getElementById('routeDistance').textContent = formatDistance(routes[0].distance);
+    document.getElementById('routeDuration').textContent = formatDuration(routes[0].duration);
+    document.getElementById('routeSegments').textContent = '—';
+    document.getElementById('controlPanel').classList.remove('hidden');
+
+    // Show route picker as a floating popup panel
+    showRoutePicker(routes);
+}
+
+function showRoutePicker(routes) {
+    // Remove old picker if any
+    let existing = document.getElementById('routePickerPopup');
+    if (existing) existing.remove();
+
+    const popup = document.createElement('div');
+    popup.id = 'routePickerPopup';
+    popup.style.cssText = `
+        position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
+        z-index: 2000; background: rgba(13,17,32,0.96); border: 1px solid rgba(255,255,255,0.1);
+        border-radius: 20px; padding: 24px; min-width: 320px; max-width: 380px;
+        box-shadow: 0 20px 60px rgba(0,0,0,0.7); backdrop-filter: blur(20px);
+    `;
+
+    popup.innerHTML = `
+        <div style="font-family:'Outfit',sans-serif; font-size:17px; font-weight:700; margin-bottom:16px; display:flex; justify-content:space-between; align-items:center;">
+            🛤️ Choose Your Route
+            <button onclick="document.getElementById('routePickerPopup').remove()" style="background:none;border:none;color:#94a3b8;cursor:pointer;font-size:18px;">✕</button>
+        </div>
+        <p style="font-size:12px; color:#64748b; margin-bottom:16px;">Select a route to analyze its safety.</p>
+        ${routes.map((route, idx) => `
+            <div onclick="selectRoute(${idx}); document.getElementById('routePickerPopup').remove();"
+                 style="border-left: 4px solid ${ROUTE_COLORS[idx]}; padding: 12px 14px; margin-bottom: 10px;
+                        cursor: pointer; border-radius: 10px; background: rgba(255,255,255,0.04);
+                        transition: all 0.2s; font-family:'Inter',sans-serif;"
+                 onmouseover="this.style.background='rgba(139,92,246,0.15)'"
+                 onmouseout="this.style.background='rgba(255,255,255,0.04)'">
+                <div style="font-weight:700; font-size:14px; margin-bottom:4px;">${ROUTE_LABELS[idx]}</div>
+                <div style="font-size:12px; color:#94a3b8;">📏 ${formatDistance(route.distance)} &nbsp;·&nbsp; ⏱️ ${formatDuration(route.duration)}</div>
+            </div>
+        `).join('')}
+    `;
+    document.body.appendChild(popup);
+}
+
+function selectRoute(idx) {
+    const route = state.allRoutes[idx];
+
+    // Clear alt route layers
+    if (state.altRouteLayers) {
+        state.altRouteLayers.forEach(l => state.map.removeLayer(l));
+        state.altRouteLayers = [];
+    }
+
+    // Display the selected route normally
+    displayRoute(route);
 }
 
 function displayRoute(route) {
@@ -412,11 +592,32 @@ function displayRoute(route) {
 
 function createSegments(coordinates) {
     state.segments = [];
-    const chunkSize = CONFIG.SEGMENT_CHUNK_SIZE;
 
-    for (let i = 0; i < coordinates.length - 1; i += chunkSize) {
+    // Calculate total route distance using haversine
+    let totalDistKm = 0;
+    for (let i = 1; i < coordinates.length; i++) {
+        totalDistKm += haversineKm(coordinates[i - 1], coordinates[i]);
+    }
+
+    // Smart segment sizing: ~3km per segment, min 5 segments, max 30
+    const TARGET_KM_PER_SEGMENT = 3;
+    let targetSegments = Math.round(totalDistKm / TARGET_KM_PER_SEGMENT);
+    targetSegments = Math.max(5, Math.min(30, targetSegments));
+
+    // Calculate how many GPS points per segment
+    const pointsPerSegment = Math.max(2, Math.floor(coordinates.length / targetSegments));
+
+    for (let i = 0; i < coordinates.length - 1; i += pointsPerSegment) {
         const startIdx = i;
-        const endIdx = Math.min(i + chunkSize, coordinates.length - 1);
+        const endIdx = Math.min(i + pointsPerSegment, coordinates.length - 1);
+        const segCoords = coordinates.slice(startIdx, endIdx + 1);
+
+        // Calculate this segment's actual distance
+        let segDistKm = 0;
+        for (let j = 1; j < segCoords.length; j++) {
+            segDistKm += haversineKm(segCoords[j - 1], segCoords[j]);
+        }
+
         state.segments.push({
             segment_id: generateId(),
             road_name: `${state.originName || 'A'} → ${state.destinationName || 'B'} (Seg ${state.segments.length + 1})`,
@@ -425,9 +626,23 @@ function createSegments(coordinates) {
             end_lat: coordinates[endIdx][0],
             end_lng: coordinates[endIdx][1],
             segment_order: state.segments.length,
-            coordinates: coordinates.slice(startIdx, endIdx + 1),
+            coordinates: segCoords,
+            distance_km: Math.round(segDistKm * 10) / 10,
         });
     }
+
+    console.log(`📏 Route: ${totalDistKm.toFixed(1)}km → ${state.segments.length} segments (~${(totalDistKm / state.segments.length).toFixed(1)}km each)`);
+}
+
+/** Haversine formula — distance between two [lat,lng] points in km */
+function haversineKm(a, b) {
+    const R = 6371;
+    const dLat = (b[0] - a[0]) * Math.PI / 180;
+    const dLng = (b[1] - a[1]) * Math.PI / 180;
+    const sinLat = Math.sin(dLat / 2);
+    const sinLng = Math.sin(dLng / 2);
+    const h = sinLat * sinLat + Math.cos(a[0] * Math.PI / 180) * Math.cos(b[0] * Math.PI / 180) * sinLng * sinLng;
+    return R * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
 }
 
 // ============ SAFETY ANALYSIS (Area-Clustered Pipeline) ============
@@ -453,35 +668,12 @@ async function cachedSearch(query) {
     return [];
 }
 
-/** Phase 1 helper: Fetch geo + POI for one segment (no AI call) */
-async function scanSegment(seg) {
-    const midIdx = Math.floor(seg.coordinates.length / 2);
-    const lat = seg.coordinates[midIdx][0];
-    const lng = seg.coordinates[midIdx][1];
-
-    let geoData = { road: '', suburb: '', city: '' };
-    let poiData = { bars_and_pubs: 0, alcohol_shops: 0, police_stations: 0, hospitals: 0 };
-
-    try {
-        const [geoRes, poiRes] = await Promise.all([
-            fetch(`${CONFIG.API_BASE}/reverse-geocode?lat=${lat}&lng=${lng}`).catch(() => null),
-            fetch(`${CONFIG.API_BASE}/places?lat=${lat}&lng=${lng}`).catch(() => null)
-        ]);
-        if (geoRes && geoRes.ok) { try { geoData = await geoRes.json(); } catch { } }
-        if (poiRes && poiRes.ok) { try { poiData = await poiRes.json(); } catch { } }
-    } catch { }
-
-    return {
-        road: geoData.road || '',
-        suburb: geoData.suburb || '',
-        city: geoData.city || '',
-        poiData, lat, lng
-    };
-}
+// scanSegment was removed because we now do bulk POI fetching in Phase 1
 
 /** Phase 3 helper: Analyze one area — search + AI (or heuristic) */
-async function analyzeArea(area) {
+async function analyzeArea(area, travelHour) {
     const { suburb, city, segments } = area;
+    const isNight = travelHour >= 18 || travelHour < 6;
 
     // Aggregate POI data: use MAX across segments in this area
     let maxBars = 0, maxAlcohol = 0, maxPolice = 0, maxHospitals = 0;
@@ -505,27 +697,33 @@ async function analyzeArea(area) {
     const newsText = webData.map(w => `${w.title} ${w.snippet}`).join(' ').toLowerCase();
     const hasCrimeNews = /murder|rape|assault|harass|molest|kidnap|stab|attack|gang/.test(newsText);
 
-    // HEURISTIC: Skip AI for obvious cases
-    if (totalRisk === 0 && !hasCrimeNews) {
+    // HEURISTIC: Only for truly obvious safe cases. Everything else → AI.
+    // At night: only areas WITH police AND no crime news get heuristic CAUTION.
+    // At night: areas WITHOUT police → ALWAYS go to AI (these are the dangerous ones).
+    // Any area with crime news → ALWAYS goes to AI regardless of time.
+    if (totalRisk === 0 && !hasCrimeNews && !isNight && maxPolice > 0) {
+        // DAYTIME + no bars + police nearby + no crime = obviously safe
         const areaName = suburb || city || 'This area';
-        if (maxPolice > 0) {
-            return {
-                safety_status: 'SAFE', confidence: 0.85,
-                summary: `${areaName} has no bars/liquor shops and police presence nearby.`,
-                explanation: `No alcohol-related risk multipliers detected in ${areaName}. Police stations are nearby providing security coverage. No concerning crime reports found in recent news.`,
-                keywords: ['safe area', 'police presence'], crime_types: [],
-                sources: webData, sources_count: webData.length, _heuristic: true
-            };
-        } else {
-            return {
-                safety_status: 'CAUTION', confidence: 0.70,
-                summary: `${areaName} has no bars but also no emergency services nearby.`,
-                explanation: `While there are no alcohol-related risks in ${areaName}, the area lacks police stations and hospitals. Exercise normal caution especially at night.`,
-                keywords: ['isolated', 'no emergency services'], crime_types: [],
-                sources: webData, sources_count: webData.length, _heuristic: true
-            };
-        }
+        return {
+            safety_status: 'SAFE', confidence: 0.85,
+            summary: `${areaName} has no bars/liquor shops and police presence nearby.`,
+            explanation: `No alcohol-related risk multipliers detected in ${areaName}. Police stations are nearby providing security coverage. No concerning crime reports found in recent news.`,
+            keywords: ['safe area', 'police presence'], crime_types: [],
+            sources: webData, sources_count: webData.length, _heuristic: true
+        };
     }
+    if (totalRisk === 0 && !hasCrimeNews && !isNight && maxPolice === 0) {
+        // DAYTIME + no bars + no police + no crime = mild caution
+        const areaName = suburb || city || 'This area';
+        return {
+            safety_status: 'CAUTION', confidence: 0.70,
+            summary: `${areaName} has no bars but lacks emergency services nearby.`,
+            explanation: `No alcohol-related risks in ${areaName}, but the area lacks police stations and hospitals. Keep emergency contacts ready.`,
+            keywords: ['no emergency services'], crime_types: [],
+            sources: webData, sources_count: webData.length, _heuristic: true
+        };
+    }
+    // ALL NIGHT CASES and ALL CRIME CASES → go to AI for genuine reasoning
 
     // AI ANALYSIS: For areas with risk multipliers or crime news
     const areaName = [suburb, city].filter(Boolean).join(', ') || 'Unknown Area';
@@ -537,7 +735,8 @@ async function analyzeArea(area) {
                 segment_id: `area_${suburb}_${city}`,
                 road_name: areaName,
                 web_data: webData,
-                poi_data: { bars_and_pubs: maxBars, alcohol_shops: maxAlcohol, police_stations: maxPolice, hospitals: maxHospitals }
+                poi_data: { bars_and_pubs: maxBars, alcohol_shops: maxAlcohol, police_stations: maxPolice, hospitals: maxHospitals },
+                travel_hour: travelHour
             }),
         });
 
@@ -566,8 +765,13 @@ function adjustForLocalPOI(result) {
 }
 
 async function handleAnalyzeRoute() {
-    if (state.segments.length === 0) {
+    // Check if we have actual route coordinates (not just segments)
+    if (!state.routeCoordinates || state.routeCoordinates.length === 0) {
         showAlert('warning', '⚠️ No Route', 'Find a route first before analyzing.');
+        return;
+    }
+    if (state.segments.length === 0) {
+        showAlert('warning', '⚠️ No Segments', 'Route has no segments. Try finding the route again.');
         return;
     }
 
@@ -583,25 +787,91 @@ async function handleAnalyzeRoute() {
     const total = state.segments.length;
     const allResults = new Array(total);
     const startTime = Date.now();
+    const travelHour = new Date().getHours();
+    const isNightTravel = travelHour >= 18 || travelHour < 6;
+    const timeLabel = isNightTravel ? '🌙 Night' : '☀️ Day';
 
     try {
         // ═══════════════════════════════════════════════
         //  PHASE 1: Scan ALL segments (geo + POI) — hyper-parallel
         // ═══════════════════════════════════════════════
-        progressText.textContent = `📡 Phase 1/3 — Scanning ${total} segments (geo + POI)...`;
+        progressText.textContent = `📡 Phase 1/3 — Fetching POI data for ${total} segments...`;
+
+        // 1. Bulk POI Fetch (1 fast call instead of N calls)
+        const allCoords = state.segments.map(s => {
+            const mid = Math.floor(s.coordinates.length / 2);
+            return [s.coordinates[mid][0], s.coordinates[mid][1]];
+        });
+
+        let bulkPoiData = [];
+        try {
+            const bulkPoiRes = await fetch(`${CONFIG.API_BASE}/places-bulk`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ coords: allCoords })
+            });
+            if (bulkPoiRes.ok) bulkPoiData = await bulkPoiRes.json();
+        } catch (e) { console.error('Bulk POI fetch failed:', e); }
+
+        // 2. Reverse Geocode in parallel (BigDataCloud handles this flawlessly)
+        progressText.textContent = `📡 Phase 1/3 — Reverse geocoding ${total} segments (${timeLabel} mode)...`;
         const scanData = new Array(total);
-        const scanBatch = 20; // 20 segments scanned at once
+        const scanBatch = 30; // Max batch size
 
         for (let i = 0; i < total; i += scanBatch) {
             const end = Math.min(i + scanBatch, total);
             const batch = [];
-            for (let j = i; j < end; j++) batch.push(scanSegment(state.segments[j]));
+            for (let j = i; j < end; j++) {
+                const lat = allCoords[j][0];
+                const lng = allCoords[j][1];
+                batch.push(
+                    fetch(`${CONFIG.API_BASE}/reverse-geocode?lat=${lat}&lng=${lng}`)
+                        .then(res => res.ok ? res.json() : {})
+                        .catch(() => ({}))
+                        .then(geo => ({
+                            road: geo.road || '',
+                            suburb: geo.suburb || '',
+                            city: geo.city || '',
+                            poiData: bulkPoiData[j] || { bars_and_pubs: 0, alcohol_shops: 0, police_stations: 0, hospitals: 0 },
+                            lat, lng
+                        }))
+                );
+            }
             const results = await Promise.all(batch);
             results.forEach((r, idx) => { scanData[i + idx] = r; });
             const pct = (Math.min(i + scanBatch, total) / total) * 30;
             progressBar.style.width = `${pct}%`;
             progressDetails.textContent = `📍 ${Math.min(i + scanBatch, total)}/${total} segments scanned`;
         }
+
+        // Build smart, unique segment names using road-first + cumulative km distance
+        let cumulativeKm = 0;
+        scanData.forEach((sd, idx) => {
+            // Calculate cumulative distance up to this segment's midpoint
+            if (idx > 0) {
+                cumulativeKm += state.segments[idx - 1].distance_km || 0;
+            }
+            const kmLabel = cumulativeKm < 1
+                ? `${Math.round(cumulativeKm * 1000)}m`
+                : `${cumulativeKm.toFixed(1)}km`;
+
+            // Build name: road is most specific, then suburb, then city
+            let name;
+            if (sd.road) {
+                // Show road + suburb context (e.g. "Hosur Road, Koramangala")
+                const context = sd.suburb || sd.city || '';
+                name = context ? `${sd.road}, ${context}` : sd.road;
+            } else if (sd.suburb) {
+                name = sd.city ? `${sd.suburb}, ${sd.city}` : sd.suburb;
+            } else if (sd.city) {
+                name = sd.city;
+            } else {
+                name = `Checkpoint ${idx + 1}`;
+            }
+
+            // Append km marker so segments on the same road are distinguishable
+            state.segments[idx].location_name = `${name} · ${kmLabel}`;
+        });
 
         // ═══════════════════════════════════════════════
         //  PHASE 2: Group segments into areas by road+suburb+city
@@ -642,7 +912,7 @@ async function handleAnalyzeRoute() {
         const totalAreas = areas.length;
 
         for (const area of heuristicAreas) {
-            const result = await analyzeArea(area);
+            const result = await analyzeArea(area, travelHour);
             area.segments.forEach(seg => {
                 allResults[seg.index] = adjustForLocalPOI({
                     ...result,
@@ -662,7 +932,7 @@ async function handleAnalyzeRoute() {
             const batch = aiAreas.slice(i, i + aiBatch);
             progressText.textContent = `🧠 Phase 3/3 — AI analyzing ${batch.map(a => a.suburb || a.city || '?').join(', ')}...`;
 
-            const areaResults = await Promise.all(batch.map(area => analyzeArea(area)));
+            const areaResults = await Promise.all(batch.map(area => analyzeArea(area, travelHour)));
 
             areaResults.forEach((result, aIdx) => {
                 batch[aIdx].segments.forEach(seg => {
@@ -796,7 +1066,7 @@ function displayResults(data) {
 
         card.innerHTML = `
             <div class="segment-card-header">
-                <span class="segment-number">Segment ${idx + 1}</span>
+                <span class="segment-number">Seg ${idx + 1} — ${escapeHtml(state.segments[idx]?.location_name || 'Unknown')}</span>
                 <span class="safety-badge ${statusClass}">${getStatusIcon(status)} ${status}</span>
             </div>
             <div class="segment-summary">${escapeHtml(r.explanation || r.summary || 'No details')}</div>
@@ -831,6 +1101,8 @@ function displayResults(data) {
 function colorizeRoute(results) {
     state.segmentLayers.forEach(l => state.map.removeLayer(l));
     state.segmentLayers = [];
+    if (state.segmentMarkers) state.segmentMarkers.forEach(m => state.map.removeLayer(m));
+    state.segmentMarkers = [];
     if (state.routeLayer) { state.map.removeLayer(state.routeLayer); state.routeLayer = null; }
 
     results.forEach((r, idx) => {
@@ -838,70 +1110,307 @@ function colorizeRoute(results) {
         if (!seg || !seg.coordinates) return;
         const status = (r.safety_status || 'UNKNOWN').toUpperCase();
         const color = getStatusColor(status);
+        
+        // Premium Polyline with glow
         const line = L.polyline(seg.coordinates, {
-            color, weight: 6, opacity: 0.9, smoothFactor: 1,
+            color, weight: 6, opacity: 0.8, smoothFactor: 1.5,
+            lineJoin: 'round', lineCap: 'round'
         }).addTo(state.map);
+
+        const locName = seg.location_name || `Segment ${idx + 1}`;
         line.bindPopup(`
-            <div style="font-family:Inter,sans-serif;">
-                <b>Segment ${idx + 1}</b><br>
-                Status: <b style="color:${color}">${status}</b><br>
-                Confidence: ${((r.confidence || 0) * 100).toFixed(0)}%<br>
-                ${r.summary || ''}
+            <div style="font-family:'Outfit', sans-serif; padding: 4px;">
+                <b style="font-size: 14px;">Seg ${idx + 1} — ${locName}</b><br>
+                <span style="font-size: 12px; color: ${color}; font-weight: 700;">● ${status}</span><br>
+                <p style="font-size: 11px; margin-top: 4px; color: #94a3b8;">${r.summary || ''}</p>
             </div>
         `);
         state.segmentLayers.push(line);
+
+        // midIdx for marker
+        const midIdx = Math.floor(seg.coordinates.length / 2);
+        const midLat = seg.coordinates[midIdx][0];
+        const midLng = seg.coordinates[midIdx][1];
+
+        const iconColor = status === 'SAFE' ? '#10b981' : status === 'CAUTION' ? '#f59e0b' : status === 'UNSAFE' ? '#ef4444' : '#64748b';
+        
+        const marker = L.marker([midLat, midLng], {
+            icon: L.divIcon({
+                className: 'premium-marker',
+                html: `
+                    <div style="position: relative; display: flex; align-items: center; justify-content: center;">
+                        <div style="background: ${iconColor}; width: 22px; height: 22px; border-radius: 50%; border: 3px solid white; box-shadow: 0 0 15px ${iconColor}; display: flex; align-items: center; justify-content: center; color: white; font-size: 10px; font-weight: 800; font-family: 'Outfit';">
+                            ${idx + 1}
+                        </div>
+                    </div>
+                `,
+                iconSize: [22, 22],
+                iconAnchor: [11, 11],
+            })
+        }).addTo(state.map);
+
+        marker.bindPopup(`
+            <div style="font-family:'Outfit',sans-serif; min-width:220px; padding: 12px; background: #0f172a; color: white; border-radius: 12px;">
+                <div style="font-size:15px; font-weight:700; margin-bottom:6px; display: flex; justify-content: space-between;">
+                    <span>Seg ${idx + 1}</span>
+                    <span style="color: ${iconColor}">${status}</span>
+                </div>
+                <div style="font-size:12px; color: #94a3b8; line-height:1.5; margin-bottom: 8px;">
+                    ${escapeHtml(r.summary || r.explanation || 'No details')}
+                </div>
+                <div style="display: flex; gap: 8px; font-size: 11px; opacity: 0.8;">
+                    <span>📍 ${escapeHtml(locName)}</span>
+                    ${seg.distance_km ? `<span>📏 ${seg.distance_km}km</span>` : ''}
+                </div>
+            </div>
+        `, { className: 'premium-popup' });
+        
+        state.segmentMarkers.push(marker);
     });
 }
 
-// ============ JOURNEY TRACKING ============
+// ============ JOURNEY TRACKING (Real GPS) ============
 function handleStartJourney() {
+    if (!navigator.geolocation) {
+        showAlert('error', '❌ GPS Required', 'Your browser does not support GPS. Journey tracking requires location access.');
+        return;
+    }
+
     state.journeyActive = true;
     state.currentSegmentIndex = 0;
+    state.confirmedCheckpoints = new Set();
+    state.lastGpsTime = Date.now();
+
     document.getElementById('btnStartJourney').classList.add('hidden');
     document.getElementById('btnStopJourney').classList.remove('hidden');
     document.getElementById('journeyTracker').classList.remove('hidden');
+    document.getElementById('btnSOS')?.classList.remove('hidden');
+
+    // Cache analysis data for offline use
+    cacheAnalysisData();
+
+    // Initialize totals
+    document.getElementById('jCheckpointsTotal').textContent = state.segments.length;
     updateJourneyUI();
-    simulateJourney();
+
+    // Start real GPS tracking
+    state.gpsWatchId = navigator.geolocation.watchPosition(
+        (pos) => onGpsUpdate(pos),
+        (err) => {
+            console.error('GPS error:', err);
+            const gpsEl = document.getElementById('jGpsStatus');
+            if (gpsEl) gpsEl.textContent = '❌ GPS Error';
+        },
+        { enableHighAccuracy: true, timeout: 15000, maximumAge: 3000 }
+    );
+
+    // Monitor GPS signal loss
+    state.gpsLostTimer = setInterval(() => {
+        if (!state.journeyActive) return;
+        const timeSinceGps = Date.now() - (state.lastGpsTime || Date.now());
+        if (timeSinceGps > 5 * 60 * 1000) { // 5 minutes no GPS
+            if (typeof SOS !== 'undefined') SOS.showSOSOverlay('gps_lost');
+            clearInterval(state.gpsLostTimer);
+        }
+    }, 30000);
+
+    showAlert('success', '🛡️ Journey Started', 'GPS tracking is active. You will receive safety alerts as you travel.');
 }
 
-function handleStopJourney() {
-    state.journeyActive = false;
-    document.getElementById('btnStopJourney').classList.add('hidden');
-    document.getElementById('btnStartJourney').classList.remove('hidden');
-    document.getElementById('journeyTracker').classList.add('hidden');
-}
-
-function simulateJourney() {
+function onGpsUpdate(pos) {
     if (!state.journeyActive) return;
-    if (state.currentSegmentIndex >= state.segments.length) {
-        showAlert('success', '✅ Journey Complete', 'You have safely reached your destination!');
+    const userLat = pos.coords.latitude;
+    const userLng = pos.coords.longitude;
+    state.lastGpsPosition = { lat: userLat, lng: userLng };
+    state.lastGpsTime = Date.now();
+
+    // Update GPS status
+    const gpsEl = document.getElementById('jGpsStatus');
+    if (gpsEl) gpsEl.textContent = `📡 GPS Active (±${Math.round(pos.coords.accuracy)}m)`;
+
+    // Update live position marker on map
+    if (state.liveMarker) {
+        state.liveMarker.setLatLng([userLat, userLng]);
+    } else {
+        state.liveMarker = L.marker([userLat, userLng], {
+            icon: L.divIcon({
+                className: 'live-position-marker-container',
+                html: `
+                    <div style="position: relative;">
+                        <div style="width: 24px; height: 24px; background: rgba(139, 92, 246, 0.3); border-radius: 50%; position: absolute; top: -12px; left: -12px; animation: pulse-live 1.5s infinite;"></div>
+                        <div style="width: 12px; height: 12px; background: #8b5cf6; border: 2px solid white; border-radius: 50%; position: absolute; top: -6px; left: -6px; box-shadow: 0 0 10px #8b5cf6;"></div>
+                    </div>
+                `,
+                iconSize: [0, 0],
+                iconAnchor: [0, 0],
+            }),
+            zIndexOffset: 9999,
+        }).addTo(state.map);
+    }
+
+    // Check proximity to each unconfirmed checkpoint
+    let closestIdx = -1;
+    let closestDist = Infinity;
+
+    for (let i = 0; i < state.segments.length; i++) {
+        if (state.confirmedCheckpoints.has(i)) continue;
+        const seg = state.segments[i];
+        const midIdx = Math.floor(seg.coordinates.length / 2);
+        const cpLat = seg.coordinates[midIdx][0];
+        const cpLng = seg.coordinates[midIdx][1];
+        const dist = haversineKm([userLat, userLng], [cpLat, cpLng]);
+
+        if (dist < closestDist) {
+            closestDist = dist;
+            closestIdx = i;
+        }
+
+        // Within 200m = checkpoint confirmed
+        if (dist <= 0.2) {
+            confirmCheckpoint(i);
+        }
+    }
+
+    // Update current segment to the closest unconfirmed one
+    if (closestIdx >= 0) state.currentSegmentIndex = closestIdx;
+
+    // Auto-SOS: if entering UNSAFE and not acknowledged
+    if (state.analysisResults && closestIdx >= 0 && closestDist <= 0.5) {
+        const result = state.analysisResults.segment_results[closestIdx];
+        if (result && (result.safety_status || '').toUpperCase() === 'UNSAFE') {
+            if (!state._unsafeAlerted?.[closestIdx]) {
+                if (!state._unsafeAlerted) state._unsafeAlerted = {};
+                state._unsafeAlerted[closestIdx] = true;
+                showAlert('unsafe', '🚨 Entering UNSAFE Area', result.explanation || 'Exercise extreme caution. Press SOS if you feel threatened.');
+                // Auto-SOS in 60 seconds if not dismissed
+                setTimeout(() => {
+                    if (state.journeyActive && !state.confirmedCheckpoints.has(closestIdx)) {
+                        if (typeof SOS !== 'undefined') SOS.showSOSOverlay('unsafe_no_ack');
+                    }
+                }, 60000);
+            }
+        }
+    }
+
+    // Check if all checkpoints confirmed = journey complete
+    if (state.confirmedCheckpoints.size >= state.segments.length) {
+        showAlert('success', '✅ Journey Complete!', 'You have safely reached your destination! All checkpoints confirmed.');
         handleStopJourney();
         return;
     }
 
     updateJourneyUI();
+    // Pan map to user position
+    state.map.panTo([userLat, userLng], { animate: true, duration: 0.5 });
+}
 
+function confirmCheckpoint(idx) {
+    if (state.confirmedCheckpoints.has(idx)) return;
+    state.confirmedCheckpoints.add(idx);
+
+    const seg = state.segments[idx];
+    const locName = seg?.location_name || `Checkpoint ${idx + 1}`;
+
+    // Visual feedback: highlight the confirmed segment
+    if (state.segmentLayers[idx]) {
+        state.segmentLayers[idx].setStyle({ weight: 10, opacity: 1 });
+    }
+    // Change marker to confirmed style
+    if (state.segmentMarkers?.[idx]) {
+        state.segmentMarkers[idx].setIcon(L.divIcon({
+            className: 'premium-marker confirmed',
+            html: `
+                <div style="background: #10b981; width: 22px; height: 22px; border-radius: 50%; border: 3px solid white; box-shadow: 0 0 15px #10b981; display: flex; align-items: center; justify-content: center; color: white; font-size: 10px;">
+                    ✓
+                </div>
+            `,
+            iconSize: [22, 22], iconAnchor: [11, 11],
+        }));
+    }
+
+    // Show alert with safety info
     if (state.analysisResults) {
-        const result = state.analysisResults.segment_results[state.currentSegmentIndex];
+        const result = state.analysisResults.segment_results[idx];
         if (result) {
             const status = (result.safety_status || '').toUpperCase();
-            if (status === 'UNSAFE') showAlert('unsafe', '🚨 Entering Unsafe Area', result.explanation || 'Exercise extreme caution.');
-            else if (status === 'CAUTION') showAlert('caution', '⚡ Exercise Caution', result.explanation || 'Stay alert.');
+            if (status === 'UNSAFE') {
+                showAlert('unsafe', `🚨 Checkpoint ${idx + 1} — ${locName}`, result.explanation || 'UNSAFE area. Stay alert!');
+            } else if (status === 'CAUTION') {
+                showAlert('caution', `⚡ Checkpoint ${idx + 1} — ${locName}`, result.explanation || 'Exercise caution.');
+            } else {
+                showAlert('success', `✅ Checkpoint ${idx + 1} — ${locName}`, 'Safe area. Continue your journey.');
+            }
         }
     }
 
-    if (state.segmentLayers[state.currentSegmentIndex]) {
-        state.segmentLayers[state.currentSegmentIndex].setStyle({ weight: 10, opacity: 1 });
-    }
+    updateJourneyUI();
+}
 
-    state.currentSegmentIndex++;
-    setTimeout(() => simulateJourney(), 3000);
+function handleStopJourney() {
+    state.journeyActive = false;
+    // Stop GPS tracking
+    if (state.gpsWatchId !== null) {
+        navigator.geolocation.clearWatch(state.gpsWatchId);
+        state.gpsWatchId = null;
+    }
+    if (state.gpsLostTimer) { clearInterval(state.gpsLostTimer); state.gpsLostTimer = null; }
+    // Remove live marker
+    if (state.liveMarker) { state.map.removeLayer(state.liveMarker); state.liveMarker = null; }
+    state._unsafeAlerted = {};
+
+    document.getElementById('btnStopJourney').classList.add('hidden');
+    document.getElementById('btnStartJourney').classList.remove('hidden');
+    document.getElementById('journeyTracker').classList.add('hidden');
+    document.getElementById('btnSOS')?.classList.add('hidden');
 }
 
 function updateJourneyUI() {
-    document.getElementById('currentSegment').textContent = `${state.currentSegmentIndex + 1} / ${state.segments.length}`;
+    const confirmed = state.confirmedCheckpoints.size;
+    const total = state.segments.length;
+    const idx = state.currentSegmentIndex;
+
+    // Current segment info
+    const currentSeg = state.segments[idx];
+    const currentName = currentSeg?.location_name || `Segment ${idx + 1}`;
+    const jCurrent = document.getElementById('jCurrentSeg');
+    if (jCurrent) jCurrent.textContent = `Seg ${idx + 1} — ${currentName}`;
+
+    // Next unconfirmed segment
+    let nextIdx = -1;
+    for (let i = idx + 1; i < total; i++) {
+        if (!state.confirmedCheckpoints.has(i)) { nextIdx = i; break; }
+    }
+    if (nextIdx < 0 && idx < total - 1) nextIdx = idx + 1;
+    const jNext = document.getElementById('jNextSeg');
+    const jDist = document.getElementById('jDistNext');
+    const jEta = document.getElementById('jEtaNext');
+
+    if (nextIdx >= 0 && state.segments[nextIdx]) {
+        const nextSeg = state.segments[nextIdx];
+        const nextName = nextSeg.location_name || `Segment ${nextIdx + 1}`;
+        if (jNext) jNext.textContent = `Seg ${nextIdx + 1} — ${nextName}`;
+
+        // Distance to next checkpoint
+        if (state.lastGpsPosition && nextSeg.coordinates) {
+            const midIdx = Math.floor(nextSeg.coordinates.length / 2);
+            const dist = haversineKm(
+                [state.lastGpsPosition.lat, state.lastGpsPosition.lng],
+                [nextSeg.coordinates[midIdx][0], nextSeg.coordinates[midIdx][1]]
+            );
+            if (jDist) jDist.textContent = dist < 1 ? `${Math.round(dist * 1000)}m` : `${dist.toFixed(1)}km`;
+            // ETA assuming ~40 km/h average
+            const etaMin = Math.round((dist / 40) * 60);
+            if (jEta) jEta.textContent = etaMin < 1 ? '<1 min' : `~${etaMin} min`;
+        }
+    } else {
+        if (jNext) jNext.textContent = 'Destination';
+        if (jDist) jDist.textContent = '--';
+        if (jEta) jEta.textContent = '--';
+    }
+
+    // Safety status
     if (state.analysisResults) {
-        const result = state.analysisResults.segment_results[state.currentSegmentIndex];
+        const result = state.analysisResults.segment_results[idx];
         if (result) {
             const badge = document.getElementById('currentSafety');
             const status = (result.safety_status || 'UNKNOWN').toUpperCase();
@@ -909,11 +1418,48 @@ function updateJourneyUI() {
             badge.className = `stat-value safety-badge ${status.toLowerCase()}`;
         }
     }
+
+    // Progress
+    const jDone = document.getElementById('jCheckpointsDone');
+    const jTotal = document.getElementById('jCheckpointsTotal');
+    const jPct = document.getElementById('jProgressPct');
+    const jBar = document.getElementById('jProgressBar');
+    if (jDone) jDone.textContent = confirmed;
+    if (jTotal) jTotal.textContent = total;
+    const pct = total > 0 ? Math.round((confirmed / total) * 100) : 0;
+    if (jPct) jPct.textContent = `${pct}%`;
+    if (jBar) jBar.style.width = `${pct}%`;
+}
+
+// ============ OFFLINE DATA CACHING ============
+function cacheAnalysisData() {
+    if (!state.analysisResults || !state.segments) return;
+    try {
+        const cache = {
+            segments: state.segments,
+            results: state.analysisResults,
+            origin: state.originName,
+            destination: state.destinationName,
+            timestamp: Date.now(),
+        };
+        localStorage.setItem('eps_cached_route', JSON.stringify(cache));
+        console.log('📦 Route data cached for offline use');
+    } catch (e) { console.error('Cache failed:', e); }
+}
+
+function loadCachedData() {
+    try {
+        const raw = localStorage.getItem('eps_cached_route');
+        if (!raw) return null;
+        return JSON.parse(raw);
+    } catch { return null; }
 }
 
 // ============ CLEAR ============
 function handleClearRoute() {
     clearRouteDisplay();
+    // Remove route picker popup if present
+    document.getElementById('routePickerPopup')?.remove();
     state.originLatLng = null;
     state.destinationLatLng = null;
     state.originName = '';
@@ -921,6 +1467,7 @@ function handleClearRoute() {
     state.routeCoordinates = [];
     state.segments = [];
     state.analysisResults = null;
+    state.allRoutes = [];
     state.markers.forEach(m => state.map.removeLayer(m));
     state.markers = [];
     document.getElementById('originInput').value = '';
@@ -939,6 +1486,8 @@ function clearRouteDisplay() {
     if (state.routeLayer) { state.map.removeLayer(state.routeLayer); state.routeLayer = null; }
     state.segmentLayers.forEach(l => state.map.removeLayer(l));
     state.segmentLayers = [];
+    if (state.segmentMarkers) { state.segmentMarkers.forEach(m => state.map.removeLayer(m)); state.segmentMarkers = []; }
+    if (state.altRouteLayers) { state.altRouteLayers.forEach(l => state.map.removeLayer(l)); state.altRouteLayers = []; }
 }
 
 // ============ ALERTS ============
@@ -992,3 +1541,152 @@ function escapeHtml(str) {
     div.textContent = str || '';
     return div.innerHTML;
 }
+
+// ============ LIVE GPS TRACKING ============
+/**
+ * Start watching the user's real GPS position.
+ * Shows a blue pulsing dot on the map and updates trip stats.
+ * Call when journey begins, stop when journey ends.
+ */
+function startLiveTracking() {
+    if (!navigator.geolocation) {
+        showAlert('info', 'GPS Not Available', 'Your browser does not support geolocation.');
+        return;
+    }
+
+    state.journeyStartTime = new Date().toISOString();
+    state.tripDistanceKm = 0;
+    state.avgPaceMinKm = null;
+    state._paceReadings = [];
+    state.offlineSince = null;
+
+    // Blue pulsing live-position marker
+    const liveDotHtml = `<div style="
+        width:16px; height:16px; background:#3b82f6; border-radius:50%;
+        border: 3px solid white; box-shadow: 0 0 0 4px rgba(59,130,246,0.3);
+        animation: livePulse 1.5s ease-in-out infinite;
+    "></div>`;
+
+    // Inject CSS once
+    if (!document.getElementById('liveTrackingStyle')) {
+        const style = document.createElement('style');
+        style.id = 'liveTrackingStyle';
+        style.textContent = `@keyframes livePulse {
+            0%,100% { box-shadow: 0 0 0 4px rgba(59,130,246,0.3); }
+            50%      { box-shadow: 0 0 0 10px rgba(59,130,246,0); }
+        }`;
+        document.head.appendChild(style);
+    }
+
+    const liveIcon = L.divIcon({ html: liveDotHtml, className: '', iconSize: [16, 16], iconAnchor: [8, 8] });
+    let gpsLostTimeout = null;
+    const GPS_LOST_THRESHOLD_MS = 60000; // 60 sec without GPS update = "offline"
+    const GPS_SOS_THRESHOLD_MS  = 120000; // 120 sec = trigger SOS
+
+    function resetGpsTimer() {
+        clearTimeout(gpsLostTimeout);
+        state.offlineSince = null;
+        gpsLostTimeout = setTimeout(() => {
+            state.offlineSince = new Date().toISOString();
+            showAlert('caution', 'GPS Signal Lost', 'Cannot detect your position. Are you safe?');
+
+            // After another minute with no GPS → trigger SOS
+            gpsLostTimeout = setTimeout(() => {
+                if (state.journeyActive) {
+                    SOS.showSOSOverlay('gps_lost');
+                }
+            }, GPS_SOS_THRESHOLD_MS - GPS_LOST_THRESHOLD_MS);
+        }, GPS_LOST_THRESHOLD_MS);
+    }
+
+    state.gpsWatchId = navigator.geolocation.watchPosition(
+        (pos) => {
+            resetGpsTimer();
+            const { latitude: lat, longitude: lng, speed } = pos.coords;
+            const now = Date.now();
+            const newLatLng = L.latLng(lat, lng);
+
+            // Pan map to follow user
+            state.map.panTo(newLatLng, { animate: true, duration: 0.8 });
+
+            // Update or create live marker
+            if (state.liveMarker) {
+                state.liveMarker.setLatLng(newLatLng);
+            } else {
+                state.liveMarker = L.marker(newLatLng, { icon: liveIcon, zIndexOffset: 1000 })
+                    .addTo(state.map)
+                    .bindPopup('📍 Your live position');
+            }
+
+            // Calculate distance from last known position
+            if (state.lastGpsPosition) {
+                const lastLatLng = L.latLng(
+                    state.lastGpsPosition.latitude,
+                    state.lastGpsPosition.longitude
+                );
+                const segKm = lastLatLng.distanceTo(newLatLng) / 1000;
+                if (segKm > 0.005) { // ignore micro-movements < 5m
+                    state.tripDistanceKm = (state.tripDistanceKm || 0) + segKm;
+
+                    // Compute pace (min/km) from elapsed time
+                    const elapsedMin = (now - state.lastGpsTime) / 60000;
+                    const pace = elapsedMin / segKm;
+                    if (pace > 0.5 && pace < 60) { // sanity: 1km/60min to 120km/h
+                        state._paceReadings.push(pace);
+                        if (state._paceReadings.length > 10) state._paceReadings.shift();
+                        state.avgPaceMinKm = state._paceReadings.reduce((a, b) => a + b, 0) / state._paceReadings.length;
+                    }
+                }
+            }
+
+            state.lastGpsPosition = { latitude: lat, longitude: lng };
+            state.lastGpsTime = now;
+        },
+        (err) => {
+            console.warn('GPS error:', err.message);
+            if (!state.offlineSince) {
+                state.offlineSince = new Date().toISOString();
+            }
+        },
+        {
+            enableHighAccuracy: true,
+            maximumAge: 5000,
+            timeout: 15000
+        }
+    );
+
+    resetGpsTimer();
+    console.log('🛰️ Live GPS tracking started');
+}
+
+function stopLiveTracking() {
+    if (state.gpsWatchId !== null) {
+        navigator.geolocation.clearWatch(state.gpsWatchId);
+        state.gpsWatchId = null;
+    }
+    if (state.liveMarker) {
+        state.map.removeLayer(state.liveMarker);
+        state.liveMarker = null;
+    }
+    state.journeyStartTime = null;
+    console.log('🛰️ Live GPS tracking stopped');
+}
+
+// ============ AUTO-WIRE LIVE TRACKING TO JOURNEY START/STOP ============
+// Patch existing journey start / end buttons to call startLiveTracking / stopLiveTracking
+document.addEventListener('DOMContentLoaded', () => {
+    // Find journey start button (may be called via various IDs)
+    const startIds = ['btnStartJourney', 'startJourneyBtn', 'btnStart'];
+    const stopIds  = ['btnStopJourney',  'stopJourneyBtn',  'btnStop', 'btnEndJourney'];
+
+    startIds.forEach(id => {
+        document.getElementById(id)?.addEventListener('click', () => {
+            if (!state.gpsWatchId) startLiveTracking();
+        });
+    });
+    stopIds.forEach(id => {
+        document.getElementById(id)?.addEventListener('click', () => {
+            stopLiveTracking();
+        });
+    });
+});

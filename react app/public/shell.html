@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Women Safety EPS | Premium Route Intelligence</title>
+    <meta name="description"
+        content="AI-powered women's safety route analyzer using edge protection system for proactive safety monitoring.">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=Inter:wght@300;400;500;600;700&display=swap"
+        rel="stylesheet">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <link rel="icon" type="image/png" href="medusa-logo.png">
+    <link rel="stylesheet" href="styles.css?v=21">
+</head>
+
+<body>
+    <!-- Map Container (Background) -->
+    <div id="map"></div>
+
+    <!-- UI Overlay Layer -->
+    <div class="ui-layer">
+        
+        <!-- Floating Header -->
+        <header id="appHeader" class="ui-panel">
+            <div class="header-left">
+                <div class="logo-icon">
+                    <img src="medusa-logo.png" alt="Medusa logo">
+                </div>
+                <div class="header-text">
+                    <h1>Women Safety EPS</h1>
+                    <span class="subtitle">AI Route Intelligence</span>
+                </div>
+            </div>
+            <div class="header-right" style="display:flex; align-items:center; gap:12px;">
+                <div id="connectionStatus" class="status-badge online">
+                    <span class="status-dot"></span>
+                    <span class="status-text">Online</span>
+                </div>
+                <!-- User badge (shown when logged in) -->
+                <div id="userBadge" class="hidden" style="display:flex; align-items:center; gap:10px;">
+                    <!-- Contacts button -->
+                    <button id="btnHeaderContacts"
+                        style="display:flex; align-items:center; gap:6px; background:rgba(139,92,246,0.12); border:1px solid rgba(139,92,246,0.25); border-radius:20px; padding:6px 14px; cursor:pointer; color:white; font-size:13px; font-weight:600; font-family:'Inter',sans-serif; transition:all 0.2s;"
+                        onmouseover="this.style.background='rgba(139,92,246,0.25)'"
+                        onmouseout="this.style.background='rgba(139,92,246,0.12)'"
+                        title="Manage SOS Emergency Contacts">
+                        <span>👥</span>
+                        <span>SOS Contacts</span>
+                    </button>
+                    <!-- Username + logout -->
+                    <div style="display:flex; align-items:center; gap:10px; background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.1); border-radius:20px; padding:6px 14px;">
+                        <span style="font-size:14px;">👤</span>
+                        <span id="userBadgeName" style="font-size:13px; font-weight:600; font-family:'Outfit'; color:white;"></span>
+                        <button id="btnLogout" style="background:none; border:none; cursor:pointer; color:var(--text-low); font-size:11px; font-weight:600; text-transform:uppercase; letter-spacing:0.5px;" title="Logout">Sign Out</button>
+                    </div>
+                </div>
+            </div>
+        </header>
+
+        <!-- Map Zoom Dock -->
+        <div id="mapZoomDock" class="map-zoom-dock ui-panel" aria-label="Map zoom controls">
+            <button id="btnZoomIn" type="button" class="map-zoom-btn" aria-label="Zoom in">+</button>
+            <div class="map-zoom-divider"></div>
+            <button id="btnZoomOut" type="button" class="map-zoom-btn" aria-label="Zoom out">−</button>
+        </div>
+
+        <!-- Main Workspace (Flexible) -->
+        <div class="ui-workspace" style="display: flex; gap: 24px; flex: 1; align-items: start;">
+            
+            <!-- Sidebar: Search & Analysis -->
+            <div class="ui-sidebar" style="display: flex; flex-direction: column; gap: 20px;">
+                
+                <!-- Search Panel -->
+                <div id="searchPanel" class="ui-panel">
+                    <div class="search-header">
+                        <span class="search-icon">🗺️</span>
+                        <span>Plan Your Safe Route</span>
+                    </div>
+                    <div class="search-inputs">
+                        <div class="input-wrapper">
+                            <div class="input-group">
+                                <div class="input-icon origin-dot"></div>
+                                <input type="text" id="originInput" placeholder="Enter starting point..." autocomplete="off">
+                                <button class="btn-location" id="btnMyLocation" title="Use my current location">📍</button>
+                                <button class="input-clear hidden" id="originClear">✕</button>
+                            </div>
+                            <div id="originDropdown" class="autocomplete-dropdown hidden"></div>
+                        </div>
+                        <div class="input-connector">
+                            <div class="connector-line"></div>
+                        </div>
+                        <div class="input-wrapper">
+                            <div class="input-group">
+                                <div class="input-icon destination-dot"></div>
+                                <input type="text" id="destinationInput" placeholder="Enter destination..." autocomplete="off">
+                                <button class="input-clear hidden" id="destClear">✕</button>
+                            </div>
+                            <div id="destinationDropdown" class="autocomplete-dropdown hidden"></div>
+                        </div>
+                    </div>
+                    <button id="btnGetRoute" class="btn-primary" style="margin-top: 20px;">
+                        <span class="btn-icon">🔍</span>
+                        <span>Find Route</span>
+                    </button>
+                </div>
+
+                <!-- Analysis Progress (Appears inside sidebar) -->
+                <div id="analysisProgress" class="ui-panel hidden" style="padding: 24px;">
+                    <div class="progress-header">
+                        <span class="spinner"></span>
+                        <span id="progressText">Analyzing route safety...</span>
+                    </div>
+                    <div class="progress-bar-container">
+                        <div id="progressBar" class="progress-bar"></div>
+                    </div>
+                    <div id="progressDetails" class="progress-details"></div>
+                </div>
+
+            </div>
+
+            <!-- Right Sidebar: Results (Floating) -->
+            <div id="resultsPanel" class="ui-panel hidden">
+                <div class="results-header">
+                    <h3>🛡️ Safety Analysis</h3>
+                    <button id="btnCloseResults" class="btn-close">✕</button>
+                </div>
+                <div id="overallSafety" class="overall-safety"></div>
+                <div id="segmentList" class="segment-list"></div>
+            </div>
+
+        </div>
+
+        <!-- Bottom HUD: Route Info & Controls -->
+        <div id="controlPanel" class="ui-panel hidden">
+            <div class="route-info">
+                <div class="route-stat">
+                    <span class="stat-label">Distance</span>
+                    <span id="routeDistance" class="stat-value">--</span>
+                </div>
+                <div class="route-stat">
+                    <span class="stat-label">Duration</span>
+                    <span id="routeDuration" class="stat-value">--</span>
+                </div>
+                <div class="route-stat">
+                    <span class="stat-label">Checkpoints</span>
+                    <span id="routeSegments" class="stat-value">--</span>
+                </div>
+            </div>
+            <div class="control-buttons">
+                <button id="btnAnalyze" class="btn-accent">
+                    <span class="btn-icon">🧠</span>
+                    <span>Analyze Safety</span>
+                </button>
+                <button id="btnStartJourney" class="btn-success hidden">
+                    <span class="btn-icon">▶️</span>
+                    <span>Start Journey</span>
+                </button>
+                <button id="btnStopJourney" class="btn-danger hidden">
+                    <span class="btn-icon">⏹️</span>
+                    <span>Stop</span>
+                </button>
+                <button id="btnClearRoute" class="btn-outline">
+                    <span class="btn-icon">✕</span>
+                    <span>Clear</span>
+                </button>
+            </div>
+        </div>
+
+    </div>
+
+    <!-- Overlays (Modals & Alerts) -->
+    
+    <!-- Safety Alert Toast (Centered Top) -->
+    <div id="alertToast" class="alert-toast hidden" style="position: fixed; top: 24px; left: 50%; transform: translateX(-50%); z-index: 2000;">
+        <div class="alert-icon"></div>
+        <div class="alert-content">
+            <div id="alertTitle" class="alert-title"></div>
+            <div id="alertMessage" class="alert-message"></div>
+        </div>
+        <button id="btnDismissAlert" class="btn-dismiss">✕</button>
+    </div>
+
+    <!-- Journey Tracker HUD (Floating Center Top) -->
+    <div id="journeyTracker" class="ui-panel hidden" style="position: fixed; top: 100px; left: 50%; transform: translateX(-50%); width: 400px; padding: 20px; z-index: 1000;">
+        <div class="journey-header" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
+            <div style="display:flex; align-items:center; gap:8px;">
+                <span class="pulse-dot" style="width: 8px; height: 8px; background: #22c55e; border-radius: 50%; box-shadow: 0 0 10px #22c55e;"></span>
+                <span style="font-weight:700; font-family: 'Outfit';">JOURNEY ACTIVE</span>
+            </div>
+            <button id="btnEmergencyContacts" class="btn-outline" style="padding:4px 12px; font-size:11px;">👥 CONTACTS</button>
+        </div>
+        <div class="journey-details">
+            <div class="journey-location" style="margin-bottom: 12px;">
+                <div class="journey-loc-row" style="display: flex; gap: 8px; font-size: 13px;">
+                    <span class="loc-label" style="color: var(--text-low); min-width: 60px;">CURRENT:</span>
+                    <span id="jCurrentSeg" class="loc-value" style="font-weight: 600;">--</span>
+                </div>
+                <div class="journey-loc-row" style="display: flex; gap: 8px; font-size: 13px;">
+                    <span class="loc-label" style="color: var(--text-low); min-width: 60px;">NEXT:</span>
+                    <span id="jNextSeg" class="loc-value" style="font-weight: 600;">--</span>
+                </div>
+            </div>
+            <div class="journey-info" style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; margin-bottom: 16px;">
+                <div class="journey-stat">
+                    <span class="stat-label">SAFETY</span>
+                    <span id="currentSafety" class="safety-badge" style="display: block; width: fit-content; margin-top: 4px;">--</span>
+                </div>
+                <div class="journey-stat">
+                    <span class="stat-label">DIST</span>
+                    <span id="jDistNext" class="stat-value" style="font-size: 14px;">--</span>
+                </div>
+                <div class="journey-stat">
+                    <span class="stat-label">ETA</span>
+                    <span id="jEtaNext" class="stat-value" style="font-size: 14px;">--</span>
+                </div>
+            </div>
+            <div class="journey-progress">
+                <div class="progress-label" style="display: flex; justify-content: space-between; font-size: 11px; color: var(--text-med); margin-bottom: 6px;">
+                    <span>✅ <span id="jCheckpointsDone">0</span> / <span id="jCheckpointsTotal">0</span> CHECKPOINTS</span>
+                    <span id="jProgressPct">0%</span>
+                </div>
+                <div class="progress-bar-container" style="height:6px; background: rgba(255,255,255,0.05);">
+                    <div id="jProgressBar" class="progress-bar" style="width:0%; background: var(--accent-gradient);"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Floating SOS Button -->
+    <button id="btnSOS" class="sos-button hidden">
+        <span class="sos-icon">🚨</span>
+        <span class="sos-text">SOS</span>
+    </button>
+
+    <!-- Modals -->
+    <div id="contactsModal" class="modal-overlay hidden" style="background: rgba(0,0,0,0.8); backdrop-filter: blur(8px);">
+        <div class="modal-content ui-panel" style="width: 450px; padding: 24px;">
+            <div class="modal-header">
+                <h3>👥 Emergency Contacts</h3>
+                <button class="btn-close" id="btnCloseContacts">✕</button>
+            </div>
+            <div class="modal-body">
+                <p style="font-size:13px; color: var(--text-med); margin-bottom:20px;">These contacts will be alerted during an SOS emergency with your live location.</p>
+                <div id="contactsList" style="margin-bottom: 24px;"></div>
+                <div class="add-contact-form" style="display: flex; flex-direction: column; gap: 12px;">
+                    <input type="text" id="contactName" placeholder="Name" class="contact-input" style="background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); padding: 12px; border-radius: 12px; color: white;">
+                    <input type="tel" id="contactPhone" placeholder="Phone" class="contact-input" style="background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); padding: 12px; border-radius: 12px; color: white;">
+                    <input type="email" id="contactEmail" placeholder="Email" class="contact-input" style="background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); padding: 12px; border-radius: 12px; color: white;">
+                    <button id="btnAddContact" class="btn-primary">
+                        <span>➕ Add Contact</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- SOS Alert Fullscreen Overlay -->
+    <div id="sosOverlay" class="sos-overlay hidden" style="background: rgba(239, 68, 68, 0.95); display: flex; align-items: center; justify-content: center;">
+        <div class="sos-alert-content" style="text-align: center; color: white; max-width: 400px;">
+            <div class="sos-alert-icon" style="font-size: 64px; margin-bottom: 20px;">🚨</div>
+            <div class="sos-alert-title" style="font-size: 32px; font-weight: 800; font-family: 'Outfit'; margin-bottom: 12px;">EMERGENCY SOS</div>
+            <div id="sosCountdown" class="sos-countdown" style="font-size: 18px; margin-bottom: 16px;">Sending alerts in <span id="sosTimer" style="font-weight: 800; font-size: 24px;">10</span>s...</div>
+            <div id="sosMessage" class="sos-message" style="margin-bottom: 32px; opacity: 0.9;">Your emergency contacts will receive your live location and route details.</div>
+            <div class="sos-actions" style="display: flex; flex-direction: column; gap: 12px;">
+                <button id="btnImSafe" class="btn-safe" style="background: white; color: var(--unsafe); border: none; padding: 16px; border-radius: 16px; font-weight: 800; font-size: 16px; cursor: pointer;">✅ I'M SAFE — CANCEL</button>
+                <button id="btnSendNow" class="btn-danger" style="background: transparent; border: 2px solid white; color: white; padding: 14px; border-radius: 16px; font-weight: 600; cursor: pointer;">🚨 SEND SOS NOW</button>
+            </div>
+            <div id="sosStatus" class="sos-status" style="margin-top: 24px; font-weight: 600;"></div>
+        </div>
+    </div>
+
+    <!-- ======= AUTH MODAL ======= -->
+    <div id="authModal" class="modal-overlay hidden" style="z-index:6000;">
+        <div class="ui-panel modal-content" style="max-width:420px; width:calc(100vw - 40px); padding:32px; position:relative;">
+            <!-- Logo -->
+            <div style="text-align:center; margin-bottom:28px;">
+                <div class="auth-logo">
+                    <img src="medusa-logo.png" alt="Medusa logo">
+                </div>
+                <div style="font-family:'Outfit'; font-size:22px; font-weight:800; background:linear-gradient(135deg,#8b5cf6,#d946ef); -webkit-background-clip:text; background-clip:text; -webkit-text-fill-color:transparent;">Women Safety EPS</div>
+                <div style="font-size:12px; color:var(--text-low); margin-top:4px;">Your personal safety companion</div>
+            </div>
+
+            <!-- Tabs -->
+            <div style="display:flex; gap:0; background:rgba(255,255,255,0.04); border-radius:12px; padding:4px; margin-bottom:24px;">
+                <button id="tabLogin" class="auth-tab auth-tab-active">Sign In</button>
+                <button id="tabRegister" class="auth-tab">Create Account</button>
+            </div>
+
+            <!-- Error -->
+            <div id="authError" style="color:var(--unsafe); font-size:13px; min-height:18px; margin-bottom:12px; text-align:center;"></div>
+
+            <!-- LOGIN FORM -->
+            <div id="authLoginForm">
+                <div style="display:flex; flex-direction:column; gap:12px;">
+                    <input id="loginUsername" type="text" class="contact-input" placeholder="Username" autocomplete="username">
+                    <input id="loginPassword" type="password" class="contact-input" placeholder="Password" autocomplete="current-password">
+                </div>
+                <button id="btnLoginSubmit" class="btn-primary" style="margin-top:20px;">Sign In</button>
+            </div>
+
+            <!-- REGISTER FORM -->
+            <div id="authRegisterForm" style="display:none;">
+                <div style="display:flex; flex-direction:column; gap:12px;">
+                    <input id="regUsername" type="text" class="contact-input" placeholder="Choose a username (min 3 chars)" autocomplete="username">
+                    <input id="regPassword" type="password" class="contact-input" placeholder="Password (min 6 chars)" autocomplete="new-password">
+                    <input id="regConfirm" type="password" class="contact-input" placeholder="Confirm password" autocomplete="new-password">
+                </div>
+                <button id="btnRegisterSubmit" class="btn-primary" style="margin-top:20px;">Create Account</button>
+            </div>
+
+            <p style="font-size:11px; color:var(--text-low); text-align:center; margin-top:20px; line-height:1.5;">
+                🔒 Your data is stored securely on the server.
+            </p>
+        </div>
+    </div>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="auth.js?v=22"></script>
+    <script src="sos.js?v=22"></script>
+    <script src="app.js?v=22"></script>
+</body>
+
+</html>

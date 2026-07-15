@@ -19,17 +19,26 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- SMS Permissions for Emergency SOS -->
+    <uses-permission android:name="android.permission.SEND_SMS" />
+    <uses-permission android:name="android.permission.CALL_PHONE" />
+    <uses-feature android:name="android.hardware.telephony" android:required="false" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+
     <application
         android:name=".WomenSafetyApplication"
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
+        android:enableOnBackInvokedCallback="true"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
+        android:usesCleartextTraffic="false"
         android:theme="@style/Theme.WomenSafetyEPS"
-        tools:targetApi="34">
+        tools:targetApi="35">
         
         <!-- Google Maps API Key -->
         <meta-data
@@ -45,12 +54,18 @@
         <activity
             android:name=".ui.MainActivity"
             android:exported="true"
-            android:theme="@style/Theme.WomenSafetyEPS">
+            android:theme="@style/Theme.WomenSafetyEPS.Splash">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Optional Compose home hub retained for internal navigation. -->
+        <activity
+            android:name=".features.home.ui.SafetyHubActivity"
+            android:exported="false"
+            android:theme="@style/Theme.WomenSafetyEPS" />
         
         <!-- Location Tracking Service -->
         <service
@@ -58,12 +73,38 @@
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="location" />
-        
-        <!-- Safety Monitoring Worker -->
+
+        <!-- Emergency SMS Service -->
         <service
-            android:name="androidx.work.impl.foreground.SystemForegroundService"
-            android:foregroundServiceType="location"
-            tools:node="merge" />
+            android:name=".service.EmergencySMSService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="shortService" />
+
+        <!-- Emergency Contacts Activity -->
+        <activity
+            android:name=".ui.EmergencyContactsActivity"
+            android:exported="false"
+            android:label="Emergency Contacts"
+            android:parentActivityName=".ui.MainActivity" />
+
+        <!-- SOS Alert Activity -->
+        <activity
+            android:name=".ui.SOSAlertActivity"
+            android:exported="false"
+            android:theme="@style/Theme.SOSAlert"
+            android:launchMode="singleTop"
+            android:screenOrientation="portrait" />
+
+        <!-- SOS Broadcast Receiver (notification action buttons) -->
+        <receiver
+            android:name=".service.SOSManager$SOSReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.womensafety.eps.CANCEL_SOS" />
+                <action android:name="com.womensafety.eps.CONFIRM_SOS" />
+            </intent-filter>
+        </receiver>
 
     </application>
 

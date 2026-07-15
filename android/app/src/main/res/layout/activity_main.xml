@@ -1,103 +1,376 @@
 <?xml version="1.0" encoding="utf-8"?>
-<androidx.coordinatorlayout.widget.CoordinatorLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<!--
+    activity_main.xml — Rewritten for edge-to-edge correctness.
+    Key fixes:
+    - Top card uses fitsSystemWindows via paddingTop on inner layout to avoid status bar overlap.
+    - Bottom sheet uses paddingBottom dynamically via applySystemBarInsets() in code,
+      but we also set a safe bottom margin so it never hides behind the nav bar.
+    - AutoCompleteTextView is kept OUTSIDE TextInputLayout to avoid popup positioning bugs.
+    - Action buttons are stacked in 2 rows so text is not truncated on small screens.
+-->
+<androidx.coordinatorlayout.widget.CoordinatorLayout
+    xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:fitsSystemWindows="false"
     tools:context=".ui.MainActivity">
 
-    <!-- Map Fragment -->
-    <fragment
+    <!-- ── Full-screen Map ── -->
+    <androidx.fragment.app.FragmentContainerView
         android:id="@+id/map"
         android:name="com.google.android.gms.maps.SupportMapFragment"
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
-    <!-- Offline Mode Indicator -->
+    <!-- ── Offline Banner ── -->
     <TextView
         android:id="@+id/tvOfflineIndicator"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="top|center_horizontal"
-        android:layout_marginTop="16dp"
-        android:background="@color/safety_caution"
-        android:padding="8dp"
+        android:layout_marginTop="80dp"
+        android:background="?attr/colorErrorContainer"
+        android:paddingStart="14dp"
+        android:paddingTop="6dp"
+        android:paddingEnd="14dp"
+        android:paddingBottom="6dp"
         android:text="OFFLINE MODE"
-        android:textColor="@android:color/white"
+        android:textColor="?attr/colorOnErrorContainer"
+        android:textSize="11sp"
         android:textStyle="bold"
         android:visibility="gone" />
 
-    <!-- Bottom Control Panel -->
+    <!-- ── Top Search Card (overlaid on map) ── -->
     <com.google.android.material.card.MaterialCardView
+        android:id="@+id/cardRouteSearch"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_gravity="bottom"
-        android:layout_margin="16dp"
-        app:cardCornerRadius="12dp"
-        app:cardElevation="8dp">
+        android:layout_gravity="top"
+        android:layout_marginStart="12dp"
+        android:layout_marginEnd="12dp"
+        android:layout_marginTop="0dp"
+        app:cardBackgroundColor="@color/card_bg"
+        app:cardCornerRadius="20dp"
+        app:cardElevation="10dp"
+        app:cardUseCompatPadding="true"
+        app:strokeColor="@color/accent_purple"
+        app:strokeWidth="1dp">
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
-            android:padding="16dp">
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
+            android:paddingBottom="8dp">
 
-            <!-- Journey Status -->
-            <TextView
-                android:id="@+id/tvJourneyStatus"
+            <!-- Header row: branding + contacts + sign-out -->
+            <!-- paddingTop set in code via applySystemBarInsets to handle status bar -->
+            <LinearLayout
+                android:id="@+id/layoutHeader"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="No active journey"
-                android:textSize="16sp"
-                android:textStyle="bold"
-                android:layout_marginBottom="12dp" />
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingTop="6dp"
+                android:paddingBottom="4dp">
 
-            <!-- Progress Bar -->
+                <!-- Logo + Title -->
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <ImageView
+                        android:layout_width="36dp"
+                        android:layout_height="36dp"
+                        android:layout_marginEnd="10dp"
+                        android:contentDescription="@string/app_name"
+                        android:src="@drawable/medusa_logo" />
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="MEDUSA"
+                            android:textColor="@color/accent_purple"
+                            android:textSize="14sp"
+                            android:textStyle="bold"
+                            android:letterSpacing="0.12" />
+
+                        <TextView
+                            android:id="@+id/tvSessionStatus"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Local-only safety mode"
+                            android:textColor="?attr/colorOnSurfaceVariant"
+                            android:textSize="9sp"
+                            android:maxLines="1"
+                            android:ellipsize="end" />
+
+                    </LinearLayout>
+
+                </LinearLayout>
+
+                <!-- Action buttons: Contacts | Sign Out -->
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnContacts"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="34dp"
+                    android:layout_marginStart="6dp"
+                    android:minWidth="0dp"
+                    android:paddingStart="8dp"
+                    android:paddingEnd="8dp"
+                    android:text="Contacts"
+                    android:textAllCaps="false"
+                    android:textSize="11sp"
+                    android:visibility="gone"
+                    app:cornerRadius="10dp"
+                    app:icon="@drawable/ic_contacts"
+                    app:iconPadding="4dp"
+                    app:iconSize="16dp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnSignOut"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="34dp"
+                    android:layout_marginStart="2dp"
+                    android:minWidth="0dp"
+                    android:paddingStart="6dp"
+                    android:paddingEnd="6dp"
+                    android:text="Sign Out"
+                    android:textAllCaps="false"
+                    android:textSize="11sp"
+                    android:visibility="gone" />
+
+            </LinearLayout>
+
+            <!-- Origin field — plain AutoComplete, NOT inside TextInputLayout
+                 Keeping it outside avoids the popup positioning bug -->
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="2dp"
+                android:text="Start point"
+                android:textColor="?attr/colorOnSurfaceVariant"
+                android:textSize="11sp" />
+
+            <AutoCompleteTextView
+                android:id="@+id/etOriginSearch"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:background="@drawable/bg_search_field"
+                android:completionThreshold="1"
+                android:dropDownHeight="220dp"
+                android:dropDownWidth="match_parent"
+                android:hint="Search start point…"
+                android:imeOptions="actionNext"
+                android:inputType="textPostalAddress|textNoSuggestions"
+                android:maxLines="1"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp"
+                android:popupBackground="@drawable/bg_autocomplete_popup"
+                android:singleLine="true"
+                android:textColor="?attr/colorOnSurface"
+                android:textColorHint="?attr/colorOnSurfaceVariant"
+                android:textSize="14sp" />
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="8dp" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="2dp"
+                android:text="Destination"
+                android:textColor="?attr/colorOnSurfaceVariant"
+                android:textSize="11sp" />
+
+            <AutoCompleteTextView
+                android:id="@+id/etDestinationSearch"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:background="@drawable/bg_search_field"
+                android:completionThreshold="1"
+                android:dropDownHeight="200dp"
+                android:dropDownWidth="match_parent"
+                android:hint="Search destination…"
+                android:imeOptions="actionSearch"
+                android:inputType="textPostalAddress|textNoSuggestions"
+                android:maxLines="1"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp"
+                android:popupBackground="@drawable/bg_autocomplete_popup"
+                android:singleLine="true"
+                android:textColor="?attr/colorOnSurface"
+                android:textColorHint="?attr/colorOnSurfaceVariant"
+                android:textSize="14sp" />
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="10dp" />
+
+            <!-- Find Route button -->
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnFindRoute"
+                style="@style/Widget.Material3.Button"
+                android:layout_width="match_parent"
+                android:layout_height="46dp"
+                android:text="Find Route"
+                android:textAllCaps="false"
+                android:textSize="14sp"
+                app:backgroundTint="@color/accent_purple"
+                app:cornerRadius="13dp"
+                app:icon="@drawable/ic_search"
+                app:iconPadding="6dp" />
+
+        </LinearLayout>
+
+    </com.google.android.material.card.MaterialCardView>
+
+    <!-- ── SOS FAB — anchored just above the bottom sheet ── -->
+    <com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
+        android:id="@+id/fabSOS"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="end|bottom"
+        android:layout_marginEnd="16dp"
+        android:layout_marginBottom="8dp"
+        android:contentDescription="Emergency SOS"
+        android:text="SOS"
+        android:textStyle="bold"
+        app:backgroundTint="@color/safety_unsafe"
+        app:icon="@drawable/ic_sos"
+        app:iconTint="@color/white"
+        app:layout_anchor="@id/panelBottomSheet"
+        app:layout_anchorGravity="end|top"
+        app:tint="@color/white" />
+
+    <!-- ── Bottom Control Sheet ── -->
+    <com.google.android.material.card.MaterialCardView
+        android:id="@+id/panelBottomSheet"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="8dp"
+        android:layout_marginEnd="8dp"
+        android:layout_marginBottom="0dp"
+        app:behavior_hideable="false"
+        app:behavior_peekHeight="200dp"
+        app:cardBackgroundColor="@color/card_bg"
+        app:cardCornerRadius="24dp"
+        app:cardElevation="12dp"
+        app:layout_behavior="com.google.android.material.bottomsheet.BottomSheetBehavior"
+        app:behavior_peekHeight="240dp"
+        app:strokeColor="@color/outline_soft"
+        app:strokeWidth="1dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:paddingTop="6dp"
+            android:paddingBottom="20dp">
+
+            <!-- Drag Handle -->
+            <View
+                android:layout_width="36dp"
+                android:layout_height="4dp"
+                android:layout_gravity="center_horizontal"
+                android:layout_marginBottom="10dp"
+                android:background="@drawable/bg_bottom_sheet_handle" />
+
+            <!-- Progress bar -->
             <ProgressBar
                 android:id="@+id/progressBar"
                 style="?android:attr/progressBarStyleHorizontal"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
+                android:layout_height="3dp"
                 android:indeterminate="true"
+                android:indeterminateTint="@color/accent_purple"
                 android:visibility="gone"
-                android:layout_marginBottom="12dp" />
+                android:layout_marginBottom="8dp" />
 
-            <!-- Buttons Row -->
+            <!-- Status label -->
+            <TextView
+                android:id="@+id/tvJourneyStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="14dp"
+                android:text="Search origin and destination to begin"
+                android:textColor="?attr/colorOnSurface"
+                android:textSize="14sp"
+                android:maxLines="2"
+                android:ellipsize="end" />
+
+            <!-- Row 1: Analyze Safety (full width) -->
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnAnalyzeRoute"
+                style="@style/Widget.Material3.Button"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginBottom="10dp"
+                android:enabled="false"
+                android:text="Analyze Safety"
+                android:textAllCaps="false"
+                android:textSize="14sp"
+                app:backgroundTint="@color/accent_purple"
+                app:cornerRadius="13dp"
+                app:icon="@drawable/ic_search"
+                app:iconPadding="6dp" />
+
+            <!-- Row 2: Start Journey | Stop Journey -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="horizontal"
-                android:weightSum="3">
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnAnalyzeRoute"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:layout_marginEnd="4dp"
-                    android:text="Analyze"
-                    app:icon="@drawable/ic_search" />
+                android:weightSum="2">
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnStartJourney"
+                    style="@style/Widget.Material3.Button"
                     android:layout_width="0dp"
-                    android:layout_height="wrap_content"
+                    android:layout_height="48dp"
                     android:layout_weight="1"
-                    android:layout_marginStart="4dp"
-                    android:layout_marginEnd="4dp"
-                    android:text="Start"
-                    app:icon="@drawable/ic_play" />
+                    android:layout_marginEnd="6dp"
+                    android:enabled="false"
+                    android:text="Start Journey"
+                    android:textAllCaps="false"
+                    android:textSize="13sp"
+                    app:backgroundTint="#1E3A2F"
+                    app:cornerRadius="13dp"
+                    app:icon="@drawable/ic_play"
+                    app:iconPadding="4dp"
+                    app:iconTint="#4CAF50" />
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnStopJourney"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
                     android:layout_width="0dp"
-                    android:layout_height="wrap_content"
+                    android:layout_height="48dp"
                     android:layout_weight="1"
-                    android:layout_marginStart="4dp"
-                    android:text="Stop"
+                    android:layout_marginStart="6dp"
                     android:enabled="false"
+                    android:text="Stop Journey"
+                    android:textAllCaps="false"
+                    android:textSize="13sp"
+                    app:cornerRadius="13dp"
                     app:icon="@drawable/ic_stop"
-                    style="@style/Widget.Material3.Button.OutlinedButton" />
+                    app:iconPadding="4dp"
+                    app:strokeColor="@color/safety_unsafe"
+                    app:iconTint="@color/safety_unsafe" />
 
             </LinearLayout>
 

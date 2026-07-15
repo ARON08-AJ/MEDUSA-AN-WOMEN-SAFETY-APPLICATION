@@ -1,0 +1,12 @@
+build/
+.gradle/
+__pycache__/
+*.pyc
+*.pyo
+*.db
+*.sqlite3
+.env
+.DS_Store
+Thumbs.db
+android/
+website/.cache/

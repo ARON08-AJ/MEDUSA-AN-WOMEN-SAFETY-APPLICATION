@@ -9,7 +9,8 @@ interface DirectionsApiService {
     suspend fun getDirections(
         @Query("api_key") apiKey: String,
         @Query("start") start: String, // format: "longitude,latitude"
-        @Query("end") end: String      // format: "longitude,latitude"
+        @Query("end") end: String,     // format: "longitude,latitude"
+        @Query("alternative_routes") alternatives: Boolean = false
     ): Response<OrsDirectionsResponse>
 }
 
@@ -27,7 +28,13 @@ data class OrsGeometry(
 )
 
 data class OrsProperties(
-    val segments: List<OrsSegment>
+    val summary: OrsSummary? = null,
+    val segments: List<OrsSegment> = emptyList()
+)
+
+data class OrsSummary(
+    val distance: Double,
+    val duration: Double
 )
 
 data class OrsSegment(

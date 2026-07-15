@@ -1,0 +1,29 @@
+# Gradle
+.gradle/
+build/
+
+# Kotlin / JVM
+*.class
+*.jar
+*.war
+*.ear
+
+# SQLite
+*.db
+*.sqlite3
+
+# Environment variables
+.env
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Logs
+*.log
+
+# OS
+.DS_Store
+Thumbs.db

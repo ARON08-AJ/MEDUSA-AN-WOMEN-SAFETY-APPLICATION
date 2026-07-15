@@ -1,21 +1,23 @@
-# Byte-compiled / optimized / DLL files
+# Python caches
 __pycache__/
 *.py[cod]
-*$py.class
+$py.class
 
-# Virtual Environment
+# Virtual environments
 venv/
 env/
 ENV/
 
-# Database
+# Local config
+.env
+
+# Databases
 *.db
 *.sqlite3
 
-# Environment variables
-.env
-
-# IDE
+# OS / editor
+.DS_Store
+Thumbs.db
 .vscode/
 .idea/
 *.swp
@@ -23,7 +25,3 @@ ENV/
 
 # Logs
 *.log
-
-# OS
-.DS_Store
-Thumbs.db

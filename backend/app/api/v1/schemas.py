@@ -33,6 +33,47 @@ class LocalSummarySubmission(BaseModel):
     crime_types: List[str]
     severity_hint: Optional[str] = None
 
+class HomeFeedRequest(BaseModel):
+    area: Optional[str] = None
+    username: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    max_results: int = 6
+
+class HomeFeedItem(BaseModel):
+    id: str
+    title: str
+    subtitle: str
+    card_tint: int
+    progress: float = 0.0
+    is_live: bool = False
+
+class HomeFeedSection(BaseModel):
+    id: str
+    title: str
+    items: List[HomeFeedItem]
+
+class HomeFeedFeatured(BaseModel):
+    id: str
+    title: str
+    subtitle: str
+    description: str
+    preview_url: str = ""
+    badge: str = "Live"
+
+class HomeFeedResponse(BaseModel):
+    featured: HomeFeedFeatured
+    rails: List[HomeFeedSection]
+    updated_at: int
+    source_area: Optional[str] = None
+
+class GeocodeResult(BaseModel):
+    name: str
+    region: Optional[str] = None
+    lat: float
+    lng: float
+    display_name: Optional[str] = None
+
 # Response Models
 class SegmentResult(BaseModel):
     segment_id: str

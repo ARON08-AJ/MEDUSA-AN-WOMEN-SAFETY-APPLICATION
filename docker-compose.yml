@@ -1,40 +1,24 @@
-version: '3.8'
-
 services:
-  # PostgreSQL Database
-  db:
-    image: postgres:15-alpine
-    environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: women_safety_db
-    ports:
-      - "5432:5432"
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
-  # Backend API
-  backend:
-    build: ./backend
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
-    volumes:
-      - ./backend:/app
+  kotlin-backend:
+    build: ./kotlin-backend
     ports:
       - "8000:8000"
+    volumes:
+      - ./kotlin-backend/data:/data
+      - ./website:/website
     environment:
-      DATABASE_URL: postgresql://postgres:postgres@db:5432/women_safety_db
+      PORT: 8000
+      SQLITE_PATH: /data/women_safety.db
+      WEBSITE_DIR: /website
       NVIDIA_API_KEY: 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
       NVIDIA_BASE_URL: https://integrate.api.nvidia.com/v1
+      NVIDIA_ANALYSIS_MODEL: deepseek-ai/deepseek-v3.2
+      NVIDIA_WEB_MODEL: meta/llama-3.3-70b-instruct
+      ORS_API_KEY: replace-me
+      MAILJET_API_KEY: replace-me
+      MAILJET_SECRET_KEY: replace-me
+      MAILJET_FROM_EMAIL: krishkanthkrce@gmail.com
+      MAILJET_FROM_NAME: Women Safety EPS - Emergency Alert
       ALLOWED_ORIGINS: "*"
-      DEBUG: "True"
-    depends_on:
-      db:
-        condition: service_healthy
-
-volumes:
-  postgres_data:
+      CACHE_EXPIRY_HOURS: 24
+      MAX_SEARCH_RESULTS: 10

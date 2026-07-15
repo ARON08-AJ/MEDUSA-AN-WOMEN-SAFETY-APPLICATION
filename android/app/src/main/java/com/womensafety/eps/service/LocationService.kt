@@ -1,6 +1,7 @@
 package com.womensafety.eps.service
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.location.Location
@@ -12,6 +13,8 @@ import com.womensafety.eps.data.model.LocationUpdate
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 class LocationService(private val context: Context) {
     
@@ -30,11 +33,16 @@ class LocationService(private val context: Context) {
     /**
      * Get current location once
      */
+    @SuppressLint("MissingPermission")
     suspend fun getCurrentLocation(): Location? {
         if (!hasLocationPermission()) return null
         
         return try {
-            fusedLocationClient.lastLocation.await()
+            suspendCancellableCoroutine { continuation ->
+                fusedLocationClient.lastLocation
+                    .addOnSuccessListener { location -> continuation.resume(location) }
+                    .addOnFailureListener { continuation.resume(null) }
+            }
         } catch (e: Exception) {
             null
         }
@@ -43,6 +51,7 @@ class LocationService(private val context: Context) {
     /**
      * Get continuous location updates as Flow
      */
+    @SuppressLint("MissingPermission")
     fun getLocationUpdates(): Flow<LocationUpdate> = callbackFlow {
         if (!hasLocationPermission()) {
             close(SecurityException("Location permission not granted"))
@@ -116,11 +125,3 @@ class LocationService(private val context: Context) {
     }
 }
 
-// Extension function to await Task<Location>
-private suspend fun <T> com.google.android.gms.tasks.Task<T>.await(): T? {
-    return try {
-        kotlinx.coroutines.tasks.await(this)
-    } catch (e: Exception) {
-        null
-    }
-}

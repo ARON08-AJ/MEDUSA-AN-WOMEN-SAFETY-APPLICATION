@@ -1,17 +1,47 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Safety Status Colors -->
-    <color name="safety_safe">#4CAF50</color>
-    <color name="safety_caution">#FF9800</color>
-    <color name="safety_unsafe">#F44336</color>
-    <color name="safety_unknown">#9E9E9E</color>
-    
+    <color name="safety_safe">#22C55E</color>
+    <color name="safety_caution">#F59E0B</color>
+    <color name="safety_unsafe">#EF4444</color>
+    <color name="safety_unknown">#94A3B8</color>
+
     <!-- Material Design Colors -->
-    <color name="purple_200">#FFBB86FC</color>
-    <color name="purple_500">#FF6200EE</color>
-    <color name="purple_700">#FF3700B3</color>
-    <color name="teal_200">#FF03DAC5</color>
-    <color name="teal_700">#FF018786</color>
-    <color name="black">#FF000000</color>
+    <color name="purple_200">#C4B5FD</color>
+    <color name="purple_500">#8B5CF6</color>
+    <color name="purple_700">#6D28D9</color>
+    <color name="teal_200">#22D3EE</color>
+    <color name="teal_700">#0F766E</color>
+    <color name="black">#060812</color>
     <color name="white">#FFFFFFFF</color>
+
+    <!-- UI Text Colors -->
+    <color name="text_low">#94A3B8</color>
+    <color name="text_med">#F8FAFC</color>
+
+    <!-- Card / Panel Background -->
+    <color name="card_bg">#0F1428</color>
+    <color name="surface_overlay">#0B0F1E</color>
+    <color name="surface_raised">#141833</color>
+    <color name="outline_soft">#2A2F4A</color>
+
+    <!-- Glass surfaces -->
+    <color name="glass_surface">#CC0F1428</color>
+    <color name="glass_surface_strong">#E0141833</color>
+    <color name="glass_stroke">#4C8B5CF6</color>
+
+    <!-- Accent -->
+    <color name="accent_purple">#8B5CF6</color>
+    <color name="accent_pink">#EC4899</color>
+    <color name="accent_glow">#C084FC</color>
+    <color name="bg_deep">#060812</color>
+
+    <!-- SOS palette -->
+    <color name="sos_bg">#4B0B0F</color>
+    <color name="sos_card">#7F1D1D</color>
+    <color name="sos_stroke">#FCA5A5</color>
+
+    <!-- Error Containers -->
+    <color name="error_container">#3B0A0E</color>
+    <color name="on_error_container">#FECACA</color>
 </resources>

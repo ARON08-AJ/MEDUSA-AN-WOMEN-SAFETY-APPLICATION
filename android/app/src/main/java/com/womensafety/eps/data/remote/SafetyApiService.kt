@@ -7,6 +7,23 @@ import retrofit2.http.POST
 import retrofit2.http.Query
 
 interface SafetyApiService {
+
+    /**
+     * Fetch personalized area-based home feed
+     */
+    @POST("/api/v1/home-feed")
+    suspend fun getHomeFeed(
+        @Body request: HomeFeedRequest
+    ): Response<HomeFeedResponse>
+
+    /**
+     * Search for places and addresses to drive route origin/destination autocomplete
+     */
+    @GET("/api/v1/geocode")
+    suspend fun geocodePlaces(
+        @Query("q") query: String,
+        @Query("limit") limit: Int = 5
+    ): Response<List<GeocodeResult>>
     
     /**
      * Submit route for full analysis

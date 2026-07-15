@@ -68,7 +68,7 @@ class MainViewModel(application: Application) : ViewModel() {
             return false
         }
         
-        val journey = repository.startNewJourney(
+        repository.startNewJourney(
             routeId = UUID.randomUUID().toString(),
             segments = currentSegments
         )
@@ -80,6 +80,10 @@ class MainViewModel(application: Application) : ViewModel() {
         journeyState.value?.let { journey ->
             repository.endJourney(journey.journeyId)
         }
+    }
+
+    suspend fun clearSegments() {
+        repository.saveSegments(emptyList())
     }
     
     private suspend fun updateJourneyProgress(journey: JourneyState, location: LocationUpdate) {
@@ -167,6 +171,75 @@ class MainViewModel(application: Application) : ViewModel() {
         }
     }
     
+    // ─────────────────────────────────────────────────────
+    // Contacts (local Room storage)
+    // ─────────────────────────────────────────────────────
+
+    private val contactsRepository = com.womensafety.eps.repository.ContactsRepository(
+        application,
+        database.emergencyContactDao()
+    )
+
+    fun reloadContacts() {
+        viewModelScope.launch {
+            try { contactsRepository.loadContacts() } catch (_: Exception) {}
+        }
+    }
+
+    // ─────────────────────────────────────────────────────
+    // Route → Segments with km-distance naming
+    // ─────────────────────────────────────────────────────
+
+    /**
+     * Creates road segments from a list of route coordinates.
+     * Divides route into chunks of ~10 points each, computes cumulative
+     * km distance, and names them "Checkpoint N · X.Xkm" (reverse geocode
+     * is skipped here to avoid API calls — each segment gets a meaningful
+     * distance-based label matching the web app pattern).
+     */
+    suspend fun createSegmentsFromRoute(
+        latLngs: List<com.google.android.gms.maps.model.LatLng>,
+        routeLabel: String
+    ) {
+        if (latLngs.size < 2) return
+        // Split into segments of ~10 coordinate points each
+        val chunkSize = maxOf(2, latLngs.size / 8)
+        val chunks = latLngs.chunked(chunkSize)
+        var cumulativeKm = 0.0
+        val newSegments = chunks.mapIndexed { idx, chunk ->
+            val start = chunk.first()
+            val end = chunk.last()
+            val segKm = haversineKm(start, end)
+            cumulativeKm += segKm
+            val name = "Checkpoint ${idx + 1} (${routeLabel.take(6)}) · ${"%.1f".format(cumulativeKm)}km"
+            com.womensafety.eps.data.model.RoadSegment(
+                segmentId = java.util.UUID.randomUUID().toString(),
+                roadName = name,
+                startLat = start.latitude,
+                startLng = start.longitude,
+                endLat = end.latitude,
+                endLng = end.longitude,
+                segmentOrder = idx,
+                estimatedDistance = (segKm * 1000).toFloat(),
+                safetyStatus = com.womensafety.eps.data.model.SafetyStatus.UNKNOWN
+            )
+        }
+
+        repository.saveSegments(newSegments)
+    }
+
+    private fun haversineKm(a: com.google.android.gms.maps.model.LatLng, b: com.google.android.gms.maps.model.LatLng): Double {
+        val r = 6371.0
+        val dLat = Math.toRadians(b.latitude - a.latitude)
+        val dLon = Math.toRadians(b.longitude - a.longitude)
+        val sinLat = kotlin.math.sin(dLat / 2)
+        val sinLon = kotlin.math.sin(dLon / 2)
+        val x = sinLat * sinLat +
+            kotlin.math.cos(Math.toRadians(a.latitude)) *
+            kotlin.math.cos(Math.toRadians(b.latitude)) *
+            sinLon * sinLon
+        return r * 2 * kotlin.math.atan2(kotlin.math.sqrt(x), kotlin.math.sqrt(1.0 - x))
+    }
 
 }
 
